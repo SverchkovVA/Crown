@@ -100,6 +100,7 @@ private enum class Section(val title: String, val icon: Int) {
     Reports("Отчёты", R.drawable.ic_reports),
     Planning("Бюджеты и цели", R.drawable.ic_reports),
     Calendars("Регулярные платежи", R.drawable.ic_reports),
+    Investments("Инвестиции", R.drawable.ic_reports),
     Deposits("Вклады", R.drawable.ic_accounts),
     History("История", R.drawable.ic_history),
     Periods("Периоды", R.drawable.ic_history),
@@ -143,7 +144,7 @@ internal fun FinanceScreen(
     LaunchedEffect(journalQuery.accountId, snapshot?.month) { operationsScroll.scrollToItem(0) }
 
     BackHandler(detailsId == null && editor == null) {
-        if (section == Section.Deposits || section == Section.Planning || section == Section.Calendars) {
+        if (section == Section.Deposits || section == Section.Planning || section == Section.Calendars || section == Section.Investments) {
             tab = Section.Reports.name
         } else if (section == Section.History || section == Section.Periods) {
             tab = Section.Protection.name
@@ -195,11 +196,11 @@ internal fun FinanceScreen(
                         val compactNavigation = maxWidth < 400.dp && LocalDensity.current.fontScale > 1.2f
                         NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                             for (destination in Section.entries) {
-                                if (destination in listOf(Section.History, Section.Periods, Section.Reconciliations, Section.Deposits, Section.Planning, Section.Calendars)) continue
+                                if (destination in listOf(Section.History, Section.Periods, Section.Reconciliations, Section.Deposits, Section.Planning, Section.Calendars, Section.Investments)) continue
                                 if (commands == null && destination in listOf(Section.Bonuses, Section.Reports, Section.Protection)) continue
                                 NavigationBarItem(
                                     modifier = Modifier.semantics { contentDescription = destination.title },
-                                    selected = section == destination,
+                                    selected = section == destination || (section == Section.Investments && destination == Section.Reports),
                                     onClick = {
                                         tab = destination.name
                                     },
@@ -258,8 +259,9 @@ internal fun FinanceScreen(
                     }
                     Section.Calendars -> commands?.let { CalendarsPage(state.snapshot, it, { tab = Section.Reports.name }, { operation -> detailsId = operation.id }) }
                     Section.Planning -> commands?.let { PlanningPage(state.snapshot, it, { tab = Section.Reports.name }, { operation -> detailsId = operation.id }) }
+                    Section.Investments -> commands?.let { InvestmentsPage(state.snapshot, it) { tab = Section.Reports.name } }
                     Section.Deposits -> commands?.let { DepositsPage(state.snapshot, it) { tab = Section.Reports.name } }
-                    Section.Reports -> ReportsPage(state.snapshot, commands, openDeposits = { tab = Section.Deposits.name }, openPlanning = { tab = Section.Planning.name }, openCalendars = { tab = Section.Calendars.name }) {
+                    Section.Reports -> ReportsPage(state.snapshot, commands, openDeposits = { tab = Section.Deposits.name }, openPlanning = { tab = Section.Planning.name }, openCalendars = { tab = Section.Calendars.name }, openInvestments = { tab = Section.Investments.name }) {
                         commands?.clearError()
                         editor = EditorSection.Export
                     }
@@ -708,13 +710,14 @@ private fun OperationDetails(
 }
 
 @Composable
-private fun ReportsPage(snapshot: LedgerSnapshot, commands: BookCommands?, openDeposits: () -> Unit, openPlanning: () -> Unit, openCalendars: () -> Unit, export: () -> Unit) {
+private fun ReportsPage(snapshot: LedgerSnapshot, commands: BookCommands?, openDeposits: () -> Unit, openPlanning: () -> Unit, openCalendars: () -> Unit, openInvestments: () -> Unit, export: () -> Unit) {
     val totals = remember(snapshot) { categoryTotals(snapshot) }
     LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), modifier = Modifier.fillMaxSize()) {
         item {
             PageTitle("Отчёты", monthLabel(snapshot.month))
             if (commands != null) {
                 MonthActions(commands)
+                if (commands.saveInvestment != null) OutlinedButton(openInvestments) { Text("Инвестиции") }
                 if (snapshot.currency == MoneyCurrency.RUB) {
                     OutlinedButton(openDeposits) { Text("Вклады · прогноз процентов") }
                     OutlinedButton(openPlanning) { Text("Бюджеты и цели") }
