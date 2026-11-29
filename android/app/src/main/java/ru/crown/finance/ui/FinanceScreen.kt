@@ -272,6 +272,7 @@ internal fun FinanceScreen(
                         openOrganization = { editor = EditorSection.Organization },
                         openRules = { editor = EditorSection.Rules },
                         changePassword = { editor = EditorSection.Password; commands?.clearError() },
+                        commands = commands,
                     )
                 }
             }

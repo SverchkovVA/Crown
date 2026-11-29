@@ -87,6 +87,8 @@ internal data class BookCommands(
     val savePlan: (String, String, ru.crown.finance.ledger.PlanningConditions, ru.crown.finance.ledger.PlanningEvent?, Boolean, () -> Unit) -> Unit,
     val saveCatalog: (ru.crown.finance.ledger.CatalogVersion, ru.crown.finance.ledger.CatalogValue, () -> Unit) -> Unit,
     val saveCalendarMatch: (ru.crown.finance.ledger.PlanningEvent, ru.crown.finance.ledger.CalendarPaymentKey, ru.crown.finance.ledger.CalendarMatchEvent?, Operation?, () -> Unit) -> Unit,
+    val paymentAlerts: Boolean = false,
+    val setPaymentAlerts: ((Boolean) -> Unit)? = null,
 )
 
 internal val datePattern = DateTimeFormatter.ofPattern("dd.MM.uuuu").withResolverStyle(ResolverStyle.STRICT)

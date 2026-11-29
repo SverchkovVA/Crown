@@ -101,7 +101,7 @@ private fun BookAccessForm(
     var recovery by remember { mutableStateOf(false) }
     var mismatch by remember { mutableStateOf(false) }
     val opening = number != null
-    BackHandler(enabled = !state.busy && state.numbers.size > 1, onBack = listBooks)
+    BackHandler(enabled = !state.busy && (state.creating || state.numbers.size > 1), onBack = listBooks)
     WorkspaceSurface {
         Text("Crown", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
         val action = if (opening) "Открыть книгу" else "Создать книгу"

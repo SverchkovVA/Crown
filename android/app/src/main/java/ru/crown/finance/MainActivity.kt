@@ -1,9 +1,12 @@
 package ru.crown.finance
 
+import android.Manifest
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.view.WindowManager
@@ -37,6 +40,7 @@ import ru.crown.finance.ledger.StatementDocument
 import ru.crown.finance.ledger.ImportChoice
 import ru.crown.finance.ledger.AccountKind
 import ru.crown.finance.ledger.readStatement
+import ru.crown.finance.ledger.paymentReminderDays
 import ru.crown.finance.ui.AccessScreen
 import ru.crown.finance.ui.BookCommands
 import ru.crown.finance.ui.CrownTheme
@@ -74,6 +78,7 @@ internal sealed interface Workspace {
         val error: String? = null,
         val message: String? = null,
         val statement: StatementDocument? = null,
+        val paymentAlerts: Boolean = false,
     ) : Workspace
 }
 
@@ -96,10 +101,12 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
     private val locations = BookLocations(application.noBackupFilesDir)
     private fun repository(number: Int) = BookRepository(getApplication(), locations.path(number))
     private val demo = DemoRepository(application)
+    private val alerts = PaymentAlerts(application)
     private var session: BookSession? = null
     private var lockRequested = false
     private var pendingFile: PendingFile? = null
     private var statementPickerBook: Int? = null
+    private var notificationRequestBook: Int? = null
     private var pendingStatement: PendingStatement? = null
     private val mutableState = MutableStateFlow<Workspace>(Workspace.Access(locations.numbers()))
     val state = mutableState.asStateFlow()
@@ -179,13 +186,24 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
                 val (book, recoveryCode) = unlock()
                 candidate = book
                 val snapshot = book.snapshot(YearMonth.now())
+                val reminders = withContext(Dispatchers.IO) {
+                    runCatching {
+                        alerts.enabled(number).also { enabled ->
+                            if (enabled) alerts.update(number, paymentReminderDays(snapshot, LocalDate.now()))
+                        }
+                    }
+                }
                 if (lockRequested && recoveryCode == null) {
                     mutableState.value = Workspace.Access(locations.numbers(), selected = number)
                 } else {
                     session = book
                     candidate = null
                     val statement = pendingStatement?.takeIf { it.book == number }
-                    mutableState.value = Workspace.Book(number, book.identity.name, snapshot, recoveryCode, statement = statement?.document)
+                    mutableState.value = Workspace.Book(
+                        number, book.identity.name, snapshot, recoveryCode, statement = statement?.document,
+                        paymentAlerts = reminders.getOrDefault(false),
+                        error = "Не удалось обновить напоминания о платежах".takeIf { reminders.isFailure },
+                    )
                     if (statement != null) pendingStatement = null
                 }
             } catch (error: CancellationException) {
@@ -448,6 +466,56 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    private fun paymentAlertsRequestBook(): Int? =
+        (mutableState.value as? Workspace.Book)?.takeUnless { it.busy || it.recoveryCode != null }?.number
+
+    fun requestPaymentAlerts(enabled: Boolean, mustRequestPermission: Boolean, launch: () -> Unit) {
+        val number = paymentAlertsRequestBook() ?: return
+        if (enabled && mustRequestPermission) {
+            if (notificationRequestBook != null) return
+            notificationRequestBook = number
+            launch()
+        } else {
+            setPaymentAlerts(number, enabled)
+        }
+    }
+
+    fun completePaymentAlertPermission(granted: Boolean) {
+        val number = notificationRequestBook
+        notificationRequestBook = null
+        if (number == null || paymentAlertsRequestBook() != number) return
+        if (granted) setPaymentAlerts(number, true)
+        else fileManagerError("Разрешите уведомления Crown в настройках Android")
+    }
+
+    private fun setPaymentAlerts(number: Int, enabled: Boolean) {
+        val current = mutableState.value as? Workspace.Book ?: return
+        if (current.number != number || current.busy || current.recoveryCode != null) return
+        mutableState.value = current.copy(busy = true, error = null, message = null)
+        lockRequested = false
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    require(!enabled || alerts.allowed()) { "Разрешите уведомления Crown в настройках Android" }
+                    val days = if (enabled) paymentReminderDays(current.snapshot, LocalDate.now()) else null
+                    alerts.update(number, days)
+                }
+                mutableState.value = current.copy(
+                    paymentAlerts = enabled,
+                    message = if (enabled) "Напоминания включены" else "Напоминания выключены",
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: IllegalArgumentException) {
+                mutableState.value = current.copy(error = error.message ?: "Не удалось настроить напоминания")
+            } catch (_: Exception) {
+                mutableState.value = current.copy(error = "Не удалось настроить напоминания")
+            } finally {
+                if (lockRequested) closeBook(background = true)
+            }
+        }
+    }
+
     fun clearError() {
         val book = mutableState.value as? Workspace.Book ?: return
         if (book.error != null) mutableState.value = book.copy(error = null)
@@ -565,8 +633,17 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         viewModelScope.launch {
             try {
                 val snapshot = book.action()
+                val updateAlerts = current.paymentAlerts && (
+                    current.snapshot.planningEvents != snapshot.planningEvents ||
+                    current.snapshot.calendarMatchEvents != snapshot.calendarMatchEvents ||
+                    current.snapshot.history != snapshot.history
+                )
+                val updated = if (updateAlerts) withContext(Dispatchers.IO) {
+                    runCatching { alerts.update(current.number, paymentReminderDays(snapshot, LocalDate.now())) }.isSuccess
+                } else true
                 mutableState.value = current.copy(snapshot = snapshot, error = null)
                 saved()
+                if (!updated) fileManagerError("Книга сохранена. Не удалось обновить напоминания.")
             } catch (error: CancellationException) {
                 throw error
             } catch (error: IllegalArgumentException) {
@@ -595,6 +672,9 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<CrownViewModel>()
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        model.completePaymentAlertPermission(it)
+    }
     private val writeDocument = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         model.saveFile(result.data?.data.takeIf { result.resultCode == RESULT_OK })
     }
@@ -646,6 +726,8 @@ class MainActivity : ComponentActivity() {
                                     addBank = model::addBank,
                                     saveTag = model::saveTag, assignTags = model::assignTags, saveFilter = model::saveFilter, saveRule = model::saveRule,
                                     saveBonusProgram = model::saveBonusProgram, saveBonusEntry = model::saveBonusEntry, changePassword = model::changePassword, saveDeposit = model::saveDeposit, savePlan = model::savePlan, saveCatalog = model::saveCatalog, saveCalendarMatch = model::saveCalendarMatch,
+                                    paymentAlerts = workspace.paymentAlerts,
+                                    setPaymentAlerts = ::requestPaymentAlerts,
                                 )
                             if (workspace.statement != null) {
                                 ru.crown.finance.ui.StatementReview(
@@ -661,6 +743,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun requestPaymentAlerts(enabled: Boolean) {
+        val needsPermission = Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        model.requestPaymentAlerts(enabled, needsPermission) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 

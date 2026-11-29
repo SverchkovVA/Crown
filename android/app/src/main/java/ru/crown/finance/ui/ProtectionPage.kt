@@ -35,6 +35,7 @@ internal fun ProtectionPage(
     openOrganization: () -> Unit,
     openRules: () -> Unit,
     changePassword: () -> Unit,
+    commands: BookCommands? = null,
 ) {
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -49,6 +50,14 @@ internal fun ProtectionPage(
         OutlinedButton(openHistory) {
             Icon(painterResource(R.drawable.ic_history), contentDescription = null, modifier = Modifier.padding(end = 8.dp))
             Text("История изменений")
+        }
+        commands?.setPaymentAlerts?.let { change ->
+            Text("Платежи", style = MaterialTheme.typography.titleLarge)
+            Text("Напоминания по календарям этой книги на ближайшие 14 дней.")
+            OutlinedButton({ change(!commands.paymentAlerts) }, enabled = !commands.busy) {
+                Text(if (commands.paymentAlerts) "Выключить напоминания" else "Включить напоминания")
+            }
+            commands.error?.let { FormError(it) }
         }
         Text("Защита и копии", style = MaterialTheme.typography.titleLarge)
         OutlinedButton(changePassword) { Text("Сменить парольную фразу") }
