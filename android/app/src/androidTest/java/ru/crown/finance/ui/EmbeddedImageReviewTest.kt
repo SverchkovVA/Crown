@@ -9,6 +9,7 @@ import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -57,6 +58,7 @@ class EmbeddedImageReviewTest {
             }
             rule.onNodeWithText("Подготовить строки (0)").assertIsNotEnabled()
             assertNull(prepared)
+            rule.onNodeWithContentDescription("Исходный снимок").assertHeightIsEqualTo(156.dp)
             rule.onNodeWithText("Отметить все заполненные строки").performScrollTo().performClick()
             rule.onNodeWithText("Подготовить строки (1)").assertIsDisplayed().assertIsEnabled()
             saveScreen(app.noBackupFilesDir)

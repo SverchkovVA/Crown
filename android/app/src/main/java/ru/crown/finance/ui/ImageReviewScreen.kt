@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -135,7 +136,7 @@ private fun decodePreview(jpeg: ByteArray): Bitmap? {
 
 @Composable
 private fun ImageSourcePreview(bitmap: Bitmap, image: ImageRead, row: ImageRow?, enlarged: Boolean) {
-    Box(Modifier.fillMaxWidth().heightIn(max = if (enlarged) 460.dp else 156.dp).aspectRatio(bitmap.width.toFloat() / bitmap.height)) {
+    Box(Modifier.fillMaxWidth().height(if (enlarged) 460.dp else 156.dp).clipToBounds()) {
         Image(bitmap.asImageBitmap(), "Исходный снимок", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         if (row != null) Canvas(Modifier.fillMaxSize()) {
             val scale = minOf(size.width / image.width, size.height / image.height)

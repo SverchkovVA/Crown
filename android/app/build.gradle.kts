@@ -46,8 +46,8 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 29
-        versionName = if (ocrInput != null) "0.1.0-dev29-ocr" else "0.1.0-dev29"
+        versionCode = 30
+        versionName = if (ocrInput != null) "0.1.0-dev30-ocr" else "0.1.0-dev30"
         if (ocrInput != null) ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 

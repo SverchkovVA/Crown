@@ -368,9 +368,12 @@ class JournalUiTest {
             } }
         }
         waitForEditor()
-        val existingTag = rule.onNode(hasText("Поездка") and hasClickAction()).performScrollTo()
-        existingTag.assertIsDisplayed().performClick()
+        val existingTag = rule.onNode(hasText("Поездка") and hasClickAction())
         try {
+            rule.waitUntil(5_000) {
+                existingTag.isDisplayed() || existingTag.performScrollTo().isDisplayed()
+            }
+            existingTag.assertIsDisplayed().performClick()
             rule.waitUntil(5_000) { rule.onNodeWithText("Сохранить изменения").isDisplayed() }
         } catch (failure: ComposeTimeoutException) {
             saveImage("tag-open-failed")
@@ -395,7 +398,8 @@ class JournalUiTest {
                     }), {})
             } }
         }
-        rule.onNodeWithContentDescription("Тег: Поездка").performClick()
+        waitForEditor()
+        rule.onNodeWithContentDescription("Тег: Поездка").performScrollTo().assertIsDisplayed().performClick()
         saveImage("operation-tags")
         rule.onNodeWithText("Сохранить теги").assertIsDisplayed().performClick()
         rule.runOnIdle { assertEquals(setOf(tag.id), assigned) }
