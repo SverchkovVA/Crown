@@ -3,11 +3,15 @@ name: Проверка кандидата OCR Android
 on:
   push:
     paths:
+      - 'android/**'
+      - 'shared/android-fixtures/**'
       - 'tools/android-ocr-probe/**'
       - 'tools/prepare_android_ocr_probe.py'
       - '.github/workflows/android-ocr-probe.yml'
   pull_request:
     paths:
+      - 'android/**'
+      - 'shared/android-fixtures/**'
       - 'tools/android-ocr-probe/**'
       - 'tools/prepare_android_ocr_probe.py'
       - '.github/workflows/android-ocr-probe.yml'
