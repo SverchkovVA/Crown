@@ -21,6 +21,7 @@ internal data class Account(
     val name: String,
     val bankId: String? = null,
     val kind: AccountKind = AccountKind.Other,
+    val currency: MoneyCurrency = MoneyCurrency.RUB,
 )
 
 internal data class Operation(
@@ -95,11 +96,17 @@ internal data class LedgerSnapshot(
     val planningEvents: List<PlanningEvent> = emptyList(),
     val catalogHistory: List<CatalogVersion> = emptyList(),
     val calendarMatchEvents: List<CalendarMatchEvent> = emptyList(),
+    val currency: MoneyCurrency = MoneyCurrency.RUB,
+    val availableCurrencies: List<MoneyCurrency> = listOf(MoneyCurrency.RUB),
 ) {
     val totalMinor: BigInteger = balances.fold(BigInteger.ZERO) { sum, balance -> sum + balance.minor }
 
     companion object {
-        fun from(month: YearMonth, accounts: List<Account>, operations: List<Operation>): LedgerSnapshot {
+        fun from(
+            month: YearMonth, accounts: List<Account>, operations: List<Operation>,
+            currency: MoneyCurrency = MoneyCurrency.RUB,
+        ): LedgerSnapshot {
+            require(accounts.all { it.currency == currency }) { "Выберите одну валюту для расчёта" }
             val balances = accounts.associate { it.id to BigInteger.ZERO }.toMutableMap()
             require(balances.size == accounts.size)
             require(operations.map { it.id }.toSet().size == operations.size)
@@ -128,7 +135,7 @@ internal data class LedgerSnapshot(
             }
             return LedgerSnapshot(
                 month, accounts.map { AccountBalance(it, balances.getValue(it.id)) },
-                monthRows.asReversed(), income, expense,
+                monthRows.asReversed(), income, expense, currency = currency, availableCurrencies = listOf(currency),
             )
         }
     }

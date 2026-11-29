@@ -96,12 +96,12 @@ internal fun ReconciliationEditor(snapshot: LedgerSnapshot, commands: BookComman
             snapshot.balances.first { it.account.id == id }.account.name
         }, !commands.busy) { account = it }
         DateEntry(date, { date = it }, "Дата сверки · ДД.ММ.ГГГГ", commands.busy)
-        Entry(actual, { actual = it.take(24) }, "Остаток в банке, ₽", commands.busy, KeyboardType.Decimal)
+        Entry(actual, { actual = it.take(24) }, "Остаток в банке, ${snapshot.currency.symbol}", commands.busy, KeyboardType.Decimal)
         if (preview != null) {
-            Text("В книге · ${money(preview.calculatedMinor)}", style = MaterialTheme.typography.titleMedium)
+            Text("В книге · ${money(preview.calculatedMinor, currency = snapshot.currency)}", style = MaterialTheme.typography.titleMedium)
             if (amount != null) {
                 val difference = amount.toBigInteger() - preview.calculatedMinor
-                Text(if (difference == BigInteger.ZERO) "Остатки совпадают" else "Расхождение · ${money(difference, signed = true)}")
+                Text(if (difference == BigInteger.ZERO) "Остатки совпадают" else "Расхождение · ${money(difference, signed = true, currency = snapshot.currency)}")
             }
         }
         Text("Сверка сохраняет результат сравнения. Остаток в книге рассчитывается по операциям.")
@@ -126,9 +126,9 @@ internal fun ReconciliationsPage(snapshot: LedgerSnapshot, commands: BookCommand
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(accounts.first { it.id == item.accountId }.name, style = MaterialTheme.typography.titleMedium)
                 Text(date.format(datePattern))
-                Text("В банке · ${money(item.actualMinor)}")
-                Text("В книге при сверке · ${money(item.calculatedMinor.toBigInteger())}")
-                Text(if (item.difference.signum() == 0) "Остатки совпали" else "Расхождение · ${money(item.difference, signed = true)}")
+                Text("В банке · ${money(item.actualMinor, currency = snapshot.currency)}")
+                Text("В книге при сверке · ${money(item.calculatedMinor.toBigInteger(), currency = snapshot.currency)}")
+                Text(if (item.difference.signum() == 0) "Остатки совпали" else "Расхождение · ${money(item.difference, signed = true, currency = snapshot.currency)}")
                 if (current.fingerprint != item.fingerprint) {
                     Text("Данные изменились после сверки", color = MaterialTheme.colorScheme.error)
                 }

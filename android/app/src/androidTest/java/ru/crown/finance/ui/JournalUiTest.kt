@@ -42,7 +42,7 @@ class JournalUiTest {
         reconcileAction: (ReconciliationPreview, Long, () -> Unit) -> Unit = { _, _, _ -> },
         importAction: (String, List<ImportChoice>) -> Unit = { _, _ -> },
         bankAction: (String, () -> Unit) -> Unit = { _, _ -> },
-        accountAction: (String, Long, LocalDate, String?, AccountKind, () -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+        accountAction: (String, Long, LocalDate, String?, AccountKind, MoneyCurrency, () -> Unit) -> Unit = { _, _, _, _, _, _, _ -> },
         categoryAction: (String, OperationKind, String?, () -> Unit) -> Unit = { _, _, _, _ -> },
         tagAction: (String, TagEvent?, Boolean, () -> Unit) -> Unit = { _, _, _, _ -> },
         assignAction: (String, Set<String>, Set<String>, () -> Unit) -> Unit = { _, _, _, _ -> },
@@ -253,7 +253,7 @@ class JournalUiTest {
         rule.activity.runOnUiThread {
             rule.activity.setContent { CrownTheme {
                 AccountEditor(snapshot.month, listOf(bank), commands(
-                    accountAction = { _, _, _, selectedBank, selectedKind, _ ->
+                    accountAction = { _, _, _, selectedBank, selectedKind, _, _ ->
                         accountBank = selectedBank
                         accountKind = selectedKind
                     },
@@ -292,7 +292,7 @@ class JournalUiTest {
             rule.activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             rule.activity.setContent { CrownTheme {
                 AccountEditor(snapshot.month, emptyList(), commands(
-                    accountAction = { _, _, day, _, _, _ -> savedDate = day },
+                    accountAction = { _, _, day, _, _, _, _ -> savedDate = day },
                 ), {})
             } }
         }
@@ -364,7 +364,14 @@ class JournalUiTest {
                 }), {})
             } }
         }
-        rule.onNode(hasText("Поездка") and hasClickAction()).performScrollTo().performClick()
+        val existingTag = rule.onNode(hasText("Поездка") and hasClickAction()).performScrollTo()
+        existingTag.assertIsDisplayed().performClick()
+        try {
+            rule.waitUntil(5_000) { rule.onNodeWithText("Сохранить изменения").isDisplayed() }
+        } catch (failure: ComposeTimeoutException) {
+            saveImage("tag-open-failed")
+            throw AssertionError(rule.onNodeWithTag("operation-editor").printToString(), failure)
+        }
         rule.onNodeWithText("Сохранить изменения").assertIsDisplayed()
         rule.onNodeWithContentDescription("В архиве").assertExists()
         rule.onNode(hasText("Название тега") and hasSetTextAction()).performScrollTo().performTextReplacement("Отпуск")

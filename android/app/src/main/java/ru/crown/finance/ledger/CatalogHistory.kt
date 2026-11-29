@@ -55,6 +55,7 @@ internal fun CatalogValue.event(previous: CatalogVersion?, time: Long) = Catalog
 internal class CatalogState private constructor(
     private val current: LinkedHashMap<CatalogKey, CatalogVersion>,
     val history: MutableList<CatalogVersion>,
+    val accountCurrencies: Map<String, MoneyCurrency>,
 ) {
     private val names = mutableMapOf<Triple<CatalogType, String?, String>, CatalogKey>()
     private fun nameKey(value: CatalogValue) = Triple(value.type, value.kind.takeIf { value.type == CatalogType.Category }, value.name.lowercase())
@@ -66,7 +67,9 @@ internal class CatalogState private constructor(
     }
     fun get(type: CatalogType, id: String): CatalogVersion = requireNotNull(current[CatalogKey(type, id)]) { "Запись справочника не найдена" }
     fun archived(type: CatalogType, id: String) = get(type, id).value.archived
-    val accounts get() = current.values.filter { it.value.type == CatalogType.Account }.map { it.value.account() }
+    val accounts get() = current.values.filter { it.value.type == CatalogType.Account }.map {
+        it.value.account().copy(currency = accountCurrencies.getValue(it.value.id))
+    }
     val banks get() = current.values.filter { it.value.type == CatalogType.Bank }.map { it.value.bank() }.sortedBy { it.name.lowercase() }
     val categories get() = current.values.filter { it.value.type == CatalogType.Category }.map { it.value.category() }.sortedBy { it.name.lowercase() }
     fun check(value: CatalogValue, expected: CatalogVersion?) {
@@ -105,6 +108,7 @@ internal class CatalogState private constructor(
         history += version
     }
     fun financialReferences(operation: Operation, retained: Operation? = null, purchase: Operation? = null) {
+        checkOperationCurrencies(operation, accountCurrencies, retained, purchase)
         val retainedAccounts = listOfNotNull(retained, purchase).flatMap { listOfNotNull(it.accountId, it.destinationId) }.toSet()
         for (id in setOfNotNull(operation.accountId, operation.destinationId)) {
             require(!archived(CatalogType.Account, id) || id in retainedAccounts) { "Нельзя назначить архивный счёт новой операции" }
@@ -129,7 +133,7 @@ internal class CatalogState private constructor(
             val newKeys = births.map { it.value().key }.toSet()
             val baseline = seeds.values.filter { it.key !in newKeys }.map { CatalogVersion(it) }
             val initial = LinkedHashMap(baseline.associateBy { it.value.key })
-            val state = CatalogState(initial, baseline.toMutableList())
+            val state = CatalogState(initial, baseline.toMutableList(), accounts.associate { it.id to it.currency })
             validateCatalogs(state.accounts, state.categories, state.banks)
             for (event in events) {
                 require(event.value().key in seeds) { "Нет исходной записи справочника" }

@@ -27,8 +27,9 @@ internal data class AccountRow(
     val sortOrder: Int,
     val bankId: String? = null,
     @ColumnInfo(defaultValue = "'other'") val kind: String = "other",
+    @ColumnInfo(defaultValue = "'RUB'") val currency: String = "RUB",
 ) {
-    fun toAccount() = Account(id, name, bankId, AccountKind.fromWireName(kind))
+    fun toAccount() = Account(id, name, bankId, AccountKind.fromWireName(kind), MoneyCurrency.fromCode(currency))
 }
 
 @Entity(

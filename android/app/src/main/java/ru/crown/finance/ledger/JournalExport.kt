@@ -26,13 +26,13 @@ internal data class JournalExport(
         if (includeNames) heading.addAll(listOf("Счёт", "Второй счёт", "Категория"))
         if (includeDescription) heading.add("Описание")
         heading.addAll(
-            listOf("Точность валюты", "Сумма, мин. ед.", "Комиссия, мин. ед.", "ID операции", "ID счёта", "ID второго счёта", "ID категории", "Части, копейки", "ID покупки возврата", "Версия покупки возврата"),
+            listOf("Точность валюты", "Сумма, мин. ед.", "Комиссия, мин. ед.", "ID операции", "ID счёта", "ID второго счёта", "ID категории", if (snapshot.currency == MoneyCurrency.RUB) "Части, копейки" else "Части, мин. ед.", "ID покупки возврата", "Версия покупки возврата"),
         )
         csvLine(heading)
         for (operation in snapshot.operations) {
             val fields = mutableListOf(
-                operation.date.toString(), operation.kind.russianTitle(), decimalRubles(operation.amountMinor),
-                "RUB", decimalRubles(operation.feeMinor),
+                operation.date.toString(), operation.kind.russianTitle(), decimalAmount(operation.amountMinor),
+                snapshot.currency.name, decimalAmount(operation.feeMinor),
             )
             if (includeNames) {
                 fields += csvText(accounts[operation.accountId])
@@ -70,7 +70,7 @@ internal data class JournalExport(
                     "operation_id" to operation.id,
                     "date" to operation.date.toString(),
                     "kind" to operation.kind.wireName,
-                    "currency" to "RUB",
+                    "currency" to snapshot.currency.name,
                     "currency_exponent" to 2,
                     "account_id" to operation.accountId,
                     "destination_account_id" to operation.destinationId,
@@ -108,7 +108,7 @@ private fun OperationKind.russianTitle() = when (this) {
     OperationKind.Refund -> "Возврат"
 }
 
-private fun decimalRubles(minor: Long) = BigDecimal.valueOf(minor, 2).toPlainString().replace('.', ',')
+private fun decimalAmount(minor: Long) = BigDecimal.valueOf(minor, 2).toPlainString().replace('.', ',')
 
 private fun csvText(value: String?): String {
     val text = value.orEmpty()

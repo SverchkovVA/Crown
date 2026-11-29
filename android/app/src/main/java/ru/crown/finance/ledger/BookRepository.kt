@@ -42,7 +42,7 @@ internal interface BookIdentityDao {
         PeriodEvent::class, Reconciliation::class, StatementReceipt::class, Bank::class,
         TagEvent::class, TagAssignment::class, FilterEvent::class, CategoryRuleEvent::class, BonusProgramEvent::class, BonusEntryEvent::class, DepositEvent::class, PlanningEvent::class, CatalogEvent::class, CalendarMatchEvent::class,
     ],
-    version = 15,
+    version = 16,
     exportSchema = true,
 )
 internal abstract class BookDatabase : RoomDatabase() {
@@ -62,7 +62,7 @@ internal abstract class BookDatabase : RoomDatabase() {
     abstract fun calendarMatches(): CalendarMatchesDao
 }
 
-internal val bookMigrations = arrayOf(historyMigration, categoriesMigration, detailsMigration, controlMigration, statementMigration, catalogsMigration, organizationMigration, classificationMigration, bonusMigration, depositMigration, planningMigration, calendarMigration, catalogHistoryMigration, calendarMatchesMigration)
+internal val bookMigrations = arrayOf(historyMigration, categoriesMigration, detailsMigration, controlMigration, statementMigration, catalogsMigration, organizationMigration, classificationMigration, bonusMigration, depositMigration, planningMigration, calendarMigration, catalogHistoryMigration, calendarMatchesMigration, accountCurrenciesMigration)
 
 internal class BookRepository(
     context: Context,
@@ -151,7 +151,7 @@ internal class BookRepository(
         for (event in backup.organization.assignments) database.organization().insert(event)
         for (event in backup.organization.filterEvents) database.organization().insert(event)
         database.ledger().insertAccounts(backup.accounts.mapIndexed { index, account ->
-            AccountRow(account.id, account.name, index, account.bankId, account.kind.wireName)
+            AccountRow(account.id, account.name, index, account.bankId, account.kind.wireName, account.currency.name)
         })
         for (category in backup.categories) database.categories().insert(category.toRow())
         database.ledger().insertOperations(backup.operations.map(Operation::toRow))
@@ -249,13 +249,17 @@ internal class BookSession(
         db.catalog().insert(value.event(expected, Instant.now().toEpochMilli()))
     }
 
-    suspend fun snapshot(month: YearMonth): LedgerSnapshot = db.withTransaction {
-        val history = history()
-        val active = history.mapNotNull { item -> item.current.value.takeUnless { item.current.cancelled } }
+    suspend fun snapshot(month: YearMonth, currency: MoneyCurrency = MoneyCurrency.RUB): LedgerSnapshot = db.withTransaction {
         val catalogs = catalogs()
-        LedgerSnapshot.from(month, catalogs.accounts, active).copy(
-            history = history, categories = catalogs.categories, catalogHistory = catalogs.history.toList(), calendarMatchEvents = db.calendarMatches().events(),
-            periods = db.control().periods(), reconciliations = db.control().reconciliations(),
+        val accounts = catalogs.accounts.filter { it.currency == currency }
+        val ids = accounts.map(Account::id).toSet()
+        val history = history().filter { it.current.value.accountId in ids }
+        val active = history.mapNotNull { item -> item.current.value.takeUnless { item.current.cancelled } }
+        LedgerSnapshot.from(month, accounts, active, currency).copy(
+            history = history, categories = catalogs.categories, catalogHistory = catalogs.history.toList(),
+            calendarMatchEvents = db.calendarMatches().events().filter { it.key.accountId in ids },
+            availableCurrencies = MoneyCurrency.entries.filter { it == MoneyCurrency.RUB || it in catalogs.accountCurrencies.values },
+            periods = db.control().periods(), reconciliations = db.control().reconciliations().filter { it.accountId in ids },
             statementReceipts = db.statements().all(), banks = catalogs.banks, organization = organization(), ruleEvents = db.classification().events(), bonuses = bonuses(), depositEvents = db.deposits().events(), planningEvents = db.planning().events(),
         )
     }
@@ -273,14 +277,14 @@ internal class BookSession(
         PortableBackup.seal(ledger, password)
     }
 
-    suspend fun update(month: YearMonth, change: suspend () -> Unit): LedgerSnapshot = db.withTransaction {
+    suspend fun update(month: YearMonth, currency: MoneyCurrency = MoneyCurrency.RUB, change: suspend () -> Unit): LedgerSnapshot = db.withTransaction {
         change()
-        snapshot(month)
+        snapshot(month, currency)
     }
 
     suspend fun addAccount(
         name: String, opening: Long, date: LocalDate,
-        bankId: String? = null, kind: AccountKind = AccountKind.Other,
+        bankId: String? = null, kind: AccountKind = AccountKind.Other, currency: MoneyCurrency = MoneyCurrency.RUB,
     ) = db.withTransaction {
         val title = name.trim()
         require(opening != Long.MIN_VALUE) { "Начальный остаток превышает допустимый диапазон" }
@@ -289,7 +293,7 @@ internal class BookSession(
         val state = catalogs()
         val value = CatalogValue(CatalogType.Account, UUID.randomUUID().toString(), title, bankId = bankId, kind = kind.wireName)
         state.check(value, null)
-        val row = AccountRow(value.id, title, state.accounts.size, bankId, kind.wireName)
+        val row = AccountRow(value.id, title, state.accounts.size, bankId, kind.wireName, currency.name)
         dao.insertAccounts(listOf(row))
         db.catalog().insert(value.event(null, Instant.now().toEpochMilli()))
         if (opening != 0L) {
@@ -308,7 +312,7 @@ internal class BookSession(
         validateCategory(operation)
         checkRefundSource(operation)
         val retained = if (operation.kind == OperationKind.Refund) history().single { it.id == operation.refundOf }.current.value else null
-        catalogs().financialReferences(operation, retained)
+        catalogs().financialReferences(operation, purchase = retained)
         dao.insertOperations(listOf(operation.toRow()))
         validateRefunds(history())
     }
@@ -348,6 +352,7 @@ internal class BookSession(
         require(document.rows.size <= MAX_STATEMENT_ROWS && choices.isNotEmpty())
         require(choices.map(ImportChoice::position).distinct().size == choices.size)
         val snapshot = snapshot(YearMonth.now())
+        require(snapshot.balances.any { it.account.id == accountId }) { "Для выписки выберите счёт в рублях" }
         val candidates = previewStatement(document, snapshot, accountId).associateBy { it.row.position }
         for (choice in choices) {
             val candidate = requireNotNull(candidates[choice.position]) { "Строка выписки не найдена" }
@@ -426,7 +431,7 @@ internal class BookSession(
         }
         val event = CalendarMatchEvent(key = key, calendarSequence = sourceSequence, operationId = sourceId, operationVersion = sourceVersion,
             cancelled = operation == null, previousSequence = previous?.sequence, recordedAt = Instant.now().toEpochMilli())
-        validateCalendarMatches(events + event.copy(sequence = (events.lastOrNull()?.sequence ?: 0) + 1), plans, dao.accounts().map { it.id }.toSet(), history)
+        validateCalendarMatches(events + event.copy(sequence = (events.lastOrNull()?.sequence ?: 0) + 1), plans, dao.accounts().filter { it.currency == "RUB" }.map { it.id }.toSet(), history)
         db.calendarMatches().insert(event)
     }
 
@@ -441,7 +446,7 @@ internal class BookSession(
         require(!archived || previous != null)
         require(archived || current.none { it.id != id && it.kind == value.kind.wire && !it.archived && it.name.equals(title, true) }) { "Такой действующий план уже есть" }
         require(archived || previous?.archived == false || current.count { it.kind == value.kind.wire && !it.archived } < 1000) { "Уже сохранено 1000 действующих планов этого вида" }
-        validatePlanReferences(value, dao.accounts().map(AccountRow::id).toSet(), db.categories().all().map(CategoryRow::id).toSet())
+        validatePlanReferences(value, dao.accounts().filter { it.currency == "RUB" }.map(AccountRow::id).toSet(), db.categories().all().map(CategoryRow::id).toSet())
         val payload = encodePlan(value)
         require(previous == null || previous.name != title || previous.payload != payload || previous.archived != archived) { "План не изменился" }
         db.planning().insert(PlanningEvent(id = id, kind = value.kind.wire, name = title, payload = payload, archived = archived, recordedAt = Instant.now().toEpochMilli()))

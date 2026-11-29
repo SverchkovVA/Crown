@@ -38,6 +38,7 @@ import ru.crown.finance.ledger.Allocation
 import ru.crown.finance.ledger.ReconciliationPreview
 import ru.crown.finance.ledger.ImportChoice
 import ru.crown.finance.ledger.AccountKind
+import ru.crown.finance.ledger.MoneyCurrency
 import ru.crown.finance.ledger.Bank
 import ru.crown.finance.ledger.TagEvent
 import ru.crown.finance.ledger.FilterEvent
@@ -64,7 +65,7 @@ internal data class BookCommands(
     val error: String?,
     val clearError: () -> Unit,
     val changeMonth: (Int) -> Unit,
-    val addAccount: (String, Long, LocalDate, String?, AccountKind, () -> Unit) -> Unit,
+    val addAccount: (String, Long, LocalDate, String?, AccountKind, MoneyCurrency, () -> Unit) -> Unit,
     val addOperation: (Operation, () -> Unit) -> Unit,
     val reviseOperation: (Operation, Operation?, () -> Unit) -> Unit,
     val backup: (CharArray) -> Unit,
@@ -89,6 +90,7 @@ internal data class BookCommands(
     val saveCalendarMatch: (ru.crown.finance.ledger.PlanningEvent, ru.crown.finance.ledger.CalendarPaymentKey, ru.crown.finance.ledger.CalendarMatchEvent?, Operation?, () -> Unit) -> Unit,
     val paymentAlerts: Boolean = false,
     val setPaymentAlerts: ((Boolean) -> Unit)? = null,
+    val selectCurrency: ((MoneyCurrency) -> Unit)? = null,
 )
 
 internal val datePattern = DateTimeFormatter.ofPattern("dd.MM.uuuu").withResolverStyle(ResolverStyle.STRICT)
@@ -97,14 +99,18 @@ internal fun dateValue(text: String): LocalDate? =
     runCatching { LocalDate.parse(text.trim(), datePattern) }.getOrNull()?.takeIf { it.year in 1900..9999 }
 
 @Composable
-internal fun AccountEditor(month: YearMonth, banks: List<Bank>, commands: BookCommands, close: () -> Unit) {
+internal fun AccountEditor(
+    month: YearMonth, banks: List<Bank>, commands: BookCommands, close: () -> Unit,
+    initialCurrency: MoneyCurrency = MoneyCurrency.RUB,
+) {
     var bank by remember { mutableStateOf<String?>(null) }
     var kind by remember { mutableStateOf(AccountKind.Other) }
+    var currency by remember { mutableStateOf(initialCurrency) }
     var name by remember { mutableStateOf("") }
     var opening by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(defaultDate(month)) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(name, opening, date, bank, kind) {
+    LaunchedEffect(name, opening, date, bank, kind, currency) {
         error = null
         commands.clearError()
     }
@@ -120,18 +126,19 @@ internal fun AccountEditor(month: YearMonth, banks: List<Bank>, commands: BookCo
                 else -> null
             }
             if (error == null && amount != null && day != null) {
-                commands.addAccount(name, amount, day, bank, kind, close)
+                commands.addAccount(name, amount, day, bank, kind, currency, close)
             }
         },
     ) {
         Entry(name, { name = it.take(100) }, "Название счёта", commands.busy)
         Choice("Вид счёта", kind, AccountKind.entries, AccountKind::title, !commands.busy) { kind = it }
+        Choice("Валюта", currency, MoneyCurrency.entries, { "${it.name} · ${it.title}" }, !commands.busy) { currency = it }
         if (banks.isNotEmpty()) {
             Choice("Банк", bank, listOf(null) + banks.map(Bank::id), { id ->
                 banks.firstOrNull { it.id == id }?.name ?: "Без банка"
             }, !commands.busy) { bank = it }
         }
-        Entry(opening, { opening = it.take(24) }, "Начальный остаток, ₽", commands.busy, KeyboardType.Decimal)
+        Entry(opening, { opening = it.take(24) }, "Начальный остаток, ${currency.symbol}", commands.busy, KeyboardType.Decimal)
         DateEntry(date, { date = it }, "Дата остатка · ДД.ММ.ГГГГ", commands.busy)
     }
 }
@@ -147,6 +154,7 @@ internal fun OperationEditor(
     existing: Operation? = null,
     rules: List<CategoryRule> = emptyList(),
 ) {
+    val currency = accounts.first().account.currency
     val kinds = remember(accounts.size) {
         if (accounts.size >= 2) listOf(OperationKind.Expense, OperationKind.Income, OperationKind.Transfer)
         else listOf(OperationKind.Expense, OperationKind.Income)
@@ -228,8 +236,8 @@ internal fun OperationEditor(
                 { id -> accounts.first { it.account.id == id }.account.name }, !commands.busy,
             ) { destination = it }
         }
-        Entry(amount, { amount = it.take(24) }, "Сумма, ₽", commands.busy, KeyboardType.Decimal)
-        if (transfer) Entry(fee, { fee = it.take(24) }, "Комиссия, ₽", commands.busy, KeyboardType.Decimal)
+        Entry(amount, { amount = it.take(24) }, "Сумма, ${currency.symbol}", commands.busy, KeyboardType.Decimal)
+        if (transfer) Entry(fee, { fee = it.take(24) }, "Комиссия, ${currency.symbol}", commands.busy, KeyboardType.Decimal)
         DateEntry(date, { date = it }, "Дата · ДД.ММ.ГГГГ", commands.busy)
         Entry(description, { description = it.take(200) }, "Описание", commands.busy)
         if (!transfer) {
@@ -246,7 +254,7 @@ internal fun OperationEditor(
             CategoryRuleHint(suggestion, rules, categories, !commands.busy) { category = it }
         }
         if (split) {
-            AllocationFields(allocations, availableCategories, commands.busy) { allocations = it }
+            AllocationFields(allocations, availableCategories, commands.busy, currency) { allocations = it }
         } else if (availableCategories.isNotEmpty()) {
             val names = availableCategories.associate { it.id to it.name }
             Choice("Категория", category, listOf(null) + names.keys, { names[it] ?: "Без категории" }, !commands.busy) {

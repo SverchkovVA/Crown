@@ -14,7 +14,8 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 private val signature = "CROWN-ANDROID-BACKUP".toByteArray(Charsets.US_ASCII)
-private const val CURRENT_VERSION: Byte = 14
+private const val RUB_ONLY_VERSION: Byte = 14
+private const val CURRENT_VERSION: Byte = 15
 private const val SALT_BYTES = 16
 private const val IV_BYTES = 12
 private const val TAG_BYTES = 16
@@ -57,11 +58,15 @@ internal data class BackupLedger(
         validateRuleEvents(ruleEvents, ids, categories)
         bonuses.validate(categories, operations.map(Operation::id).toSet())
         validateDeposits(depositEvents)
-        validatePlanning(planningEvents, ids, kinds.keys)
+        val currencies = catalog.accountCurrencies
+        val rubleIds = currencies.filterValues { it == MoneyCurrency.RUB }.keys
+        validatePlanning(planningEvents, rubleIds, kinds.keys)
+        val sourceOperations = operations.associateBy(Operation::id)
         val current = mutableMapOf<String, Operation>()
         val cancelled = mutableSetOf<String>()
         for (operation in operations) {
             operation.validate(ids, kinds)
+            checkOperationCurrencies(operation, currencies, purchase = operation.refundOf?.let(sourceOperations::get))
             require(current.put(operation.id, operation) == null)
         }
         for (revision in revisions) {
@@ -70,6 +75,7 @@ internal data class BackupLedger(
             val previous = requireNotNull(current[value.id])
             require(previous.kind != OperationKind.Opening && value.kind != OperationKind.Opening)
             value.validate(ids, kinds)
+            checkOperationCurrencies(value, currencies, previous, value.refundOf?.let(sourceOperations::get))
             if (revision.cancelled) {
                 require(value == previous)
                 cancelled.add(value.id)
@@ -80,7 +86,7 @@ internal data class BackupLedger(
         }
         val history = assembleHistory(operations, revisions)
         validateRefunds(history)
-        validateCalendarMatches(calendarMatchEvents, planningEvents, ids, history)
+        validateCalendarMatches(calendarMatchEvents, planningEvents, rubleIds, history)
         require(statementReceipts.size <= MAX_ROWS)
         require(statementReceipts.map(StatementReceipt::sourceKey).distinct().size == statementReceipts.size)
         val versions = history.associate { it.id to it.revisions.map { revision -> revision.value.fingerprint() }.toSet() }
@@ -115,8 +121,9 @@ internal object PortableBackup {
         data.validate()
         val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
         val iv = ByteArray(IV_BYTES).also(random::nextBytes)
-        val header = signature + CURRENT_VERSION + salt + iv
-        val bytes = encode(data)
+        val version = if (data.accounts.any { it.currency != MoneyCurrency.RUB }) CURRENT_VERSION else RUB_ONLY_VERSION
+        val header = signature + version + salt + iv
+        val bytes = encode(data, version)
         try {
             return header + crypt(Cipher.ENCRYPT_MODE, bytes, password, salt, iv, header)
         } finally {
@@ -164,7 +171,7 @@ internal object PortableBackup {
         }
     }
 
-    private fun encode(data: BackupLedger): ByteArray {
+    private fun encode(data: BackupLedger, version: Byte): ByteArray {
         val content = BoundedOutput(MAX_PAYLOAD)
         try {
             DataOutputStream(content).use { out ->
@@ -175,6 +182,7 @@ internal object PortableBackup {
                     out.text(account.name)
                     out.writeUTF(account.bankId.orEmpty())
                     out.text(account.kind.wireName)
+                    if (version >= CURRENT_VERSION) out.text(account.currency.name)
                 }
                 out.writeInt(data.categories.size)
                 for (category in data.categories) {
@@ -241,7 +249,8 @@ internal object PortableBackup {
             val name = data.text()
             val bank = if (version >= 6) data.readUTF().ifEmpty { null } else null
             val kind = if (version >= 6) AccountKind.fromWireName(data.text()) else AccountKind.Other
-            Account(id, name, bank, kind)
+            val currency = if (version >= 15) MoneyCurrency.fromCode(data.text()) else MoneyCurrency.RUB
+            Account(id, name, bank, kind, currency)
         }
         val categories = if (version >= 2) {
             List(data.count()) {

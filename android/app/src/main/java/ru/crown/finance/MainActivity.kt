@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.key
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.AndroidViewModel
@@ -31,6 +32,7 @@ import ru.crown.finance.ledger.BookSession
 import ru.crown.finance.ledger.CredentialKind
 import ru.crown.finance.ledger.DemoRepository
 import ru.crown.finance.ledger.LedgerSnapshot
+import ru.crown.finance.ledger.MoneyCurrency
 import ru.crown.finance.ledger.JournalExport
 import ru.crown.finance.ledger.JournalFormat
 import ru.crown.finance.ledger.Operation
@@ -261,7 +263,7 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
 
     fun beginStatementPicker(): Boolean {
         val book = mutableState.value as? Workspace.Book ?: return false
-        if (book.busy || statementPickerBook != null) return false
+        if (book.busy || book.snapshot.currency != MoneyCurrency.RUB || statementPickerBook != null) return false
         statementPickerBook = book.number
         return true
     }
@@ -304,7 +306,7 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         change(saved = {
             val saved = mutableState.value as? Workspace.Book
             if (saved != null) mutableState.value = saved.copy(statement = null, message = "Выбранные строки выписки обработаны")
-        }) { update(month) { importStatement(document, account, choices) } }
+        }) { update(month, activeCurrency) { importStatement(document, account, choices) } }
     }
 
     fun setInspectFile(file: Uri?) {
@@ -497,7 +499,14 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
             try {
                 withContext(Dispatchers.IO) {
                     require(!enabled || alerts.allowed()) { "Разрешите уведомления Crown в настройках Android" }
-                    val days = if (enabled) paymentReminderDays(current.snapshot, LocalDate.now()) else null
+                    val days = if (enabled) {
+                        val rubles = if (current.snapshot.currency == MoneyCurrency.RUB) {
+                            current.snapshot
+                        } else {
+                            requireNotNull(session).snapshot(current.snapshot.month)
+                        }
+                        paymentReminderDays(rubles, LocalDate.now())
+                    } else null
                     alerts.update(number, days)
                 }
                 mutableState.value = current.copy(
@@ -521,33 +530,42 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         if (book.error != null) mutableState.value = book.copy(error = null)
     }
 
+    private val activeCurrency: MoneyCurrency
+        get() = (mutableState.value as? Workspace.Book)?.snapshot?.currency ?: MoneyCurrency.RUB
+
+    fun selectCurrency(currency: MoneyCurrency) {
+        val book = mutableState.value as? Workspace.Book ?: return
+        if (currency == book.snapshot.currency || currency !in book.snapshot.availableCurrencies) return
+        change { snapshot(book.snapshot.month, currency) }
+    }
+
     fun changeMonth(offset: Int) {
         val book = mutableState.value as? Workspace.Book ?: return
         val month = book.snapshot.month.plusMonths(offset.toLong())
-        if (month.year in 1900..9999) change { snapshot(month) }
+        if (month.year in 1900..9999) change { snapshot(month, activeCurrency) }
     }
 
     fun addAccount(
         name: String, opening: Long, date: LocalDate,
-        bankId: String?, kind: AccountKind, saved: () -> Unit,
-    ) = change(saved) { update(YearMonth.from(date)) { addAccount(name, opening, date, bankId, kind) } }
+        bankId: String?, kind: AccountKind, currency: MoneyCurrency, saved: () -> Unit,
+    ) = change(saved) { update(YearMonth.from(date), currency) { addAccount(name, opening, date, bankId, kind, currency) } }
 
     fun addOperation(operation: Operation, saved: () -> Unit) =
-        change(saved) { update(YearMonth.from(operation.date)) { addOperation(operation) } }
+        change(saved) { update(YearMonth.from(operation.date), activeCurrency) { addOperation(operation) } }
 
     fun reviseOperation(original: Operation, replacement: Operation?, saved: () -> Unit) {
         val month = YearMonth.from(replacement?.date ?: original.date)
-        change(saved) { update(month) { reviseOperation(original, replacement) } }
+        change(saved) { update(month, activeCurrency) { reviseOperation(original, replacement) } }
     }
 
     fun addCategory(name: String, kind: OperationKind, parentId: String?, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
-        change(saved) { update(current.snapshot.month) { addCategory(name, kind, parentId) } }
+        change(saved) { update(current.snapshot.month, activeCurrency) { addCategory(name, kind, parentId) } }
     }
 
     fun addBank(name: String, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
-        change(saved) { update(current.snapshot.month) { addBank(name) } }
+        change(saved) { update(current.snapshot.month, activeCurrency) { addBank(name) } }
     }
 
     fun changePassword(credential: CharArray, next: CharArray, saved: () -> Unit) {
@@ -563,66 +581,66 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
             try {
                 val recovery = Regex("CA1-[A-Za-z0-9_-]{43}").matches(credential.concatToString().trim())
                 repository(current.number).changePassword(identity.id, credential, if (recovery) CredentialKind.Recovery else CredentialKind.Password, next)
-                snapshot(current.snapshot.month)
+                snapshot(current.snapshot.month, activeCurrency)
             } finally { credential.fill(' '); next.fill(' ') }
         }
     }
 
     fun saveCalendarMatch(plan: ru.crown.finance.ledger.PlanningEvent, key: ru.crown.finance.ledger.CalendarPaymentKey, expected: ru.crown.finance.ledger.CalendarMatchEvent?, operation: Operation?, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
-        change(saved) { update(current.snapshot.month) { saveCalendarMatch(plan, key, expected, operation) } }
+        change(saved) { update(current.snapshot.month, activeCurrency) { saveCalendarMatch(plan, key, expected, operation) } }
     }
 
     fun saveCatalog(expected: ru.crown.finance.ledger.CatalogVersion, value: ru.crown.finance.ledger.CatalogValue, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
-        change(saved) { update(current.snapshot.month) { saveCatalog(expected, value) } }
+        change(saved) { update(current.snapshot.month, activeCurrency) { saveCatalog(expected, value) } }
     }
 
     fun savePlan(id: String, name: String, value: ru.crown.finance.ledger.PlanningConditions, expected: ru.crown.finance.ledger.PlanningEvent?, archived: Boolean, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
-        change(saved) { update(current.snapshot.month) { savePlan(id, name, value, expected, archived) } }
+        change(saved) { update(current.snapshot.month, activeCurrency) { savePlan(id, name, value, expected, archived) } }
     }
 
     fun saveDeposit(id: String, name: String, scenario: ru.crown.finance.ledger.DepositScenario, expected: ru.crown.finance.ledger.DepositEvent?, archived: Boolean, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
-        change(saved) { update(current.snapshot.month) { saveDeposit(id, name, scenario, expected, archived) } }
+        change(saved) { update(current.snapshot.month, activeCurrency) { saveDeposit(id, name, scenario, expected, archived) } }
     }
 
     fun saveBonusProgram(name: String, expected: ru.crown.finance.ledger.BonusProgramEvent?, archived: Boolean, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
-        change(saved) { update(current.snapshot.month) { saveBonusProgram(name, expected, archived) } }
+        change(saved) { update(current.snapshot.month, activeCurrency) { saveBonusProgram(name, expected, archived) } }
     }
 
     fun saveBonusEntry(entry: ru.crown.finance.ledger.BonusEntryEvent, expected: ru.crown.finance.ledger.BonusEntryEvent?, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
-        change(saved) { update(current.snapshot.month) { saveBonusEntry(entry, expected) } }
+        change(saved) { update(current.snapshot.month, activeCurrency) { saveBonusEntry(entry, expected) } }
     }
 
     fun saveRule(rule: ru.crown.finance.ledger.CategoryRule, expected: ru.crown.finance.ledger.CategoryRuleEvent?, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
-        change(saved) { update(current.snapshot.month) { saveRule(rule, expected) } }
+        change(saved) { update(current.snapshot.month, activeCurrency) { saveRule(rule, expected) } }
     }
 
     fun saveTag(name: String, expected: ru.crown.finance.ledger.TagEvent?, archived: Boolean, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
-        change(saved) { update(current.snapshot.month) { saveTag(name, expected, archived) } }
+        change(saved) { update(current.snapshot.month, activeCurrency) { saveTag(name, expected, archived) } }
     }
 
     fun assignTags(id: String, expected: Set<String>, selected: Set<String>, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
-        change(saved) { update(current.snapshot.month) { assignTags(id, expected, selected) } }
+        change(saved) { update(current.snapshot.month, activeCurrency) { assignTags(id, expected, selected) } }
     }
 
     fun saveFilter(name: String, query: ru.crown.finance.ledger.JournalQuery, expected: ru.crown.finance.ledger.FilterEvent?, archived: Boolean, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
-        change(saved) { update(current.snapshot.month) { saveFilter(name, query, expected, archived) } }
+        change(saved) { update(current.snapshot.month, activeCurrency) { saveFilter(name, query, expected, archived) } }
     }
 
     fun setPeriodClosed(month: YearMonth, closed: Boolean, reason: String) =
-        change { update(month) { setPeriodClosed(month, closed, reason) } }
+        change { update(month, activeCurrency) { setPeriodClosed(month, closed, reason) } }
 
     fun reconcile(preview: ReconciliationPreview, actualMinor: Long, saved: () -> Unit) =
-        change(saved) { update(YearMonth.from(preview.date)) { reconcile(preview, actualMinor) } }
+        change(saved) { update(YearMonth.from(preview.date), activeCurrency) { reconcile(preview, actualMinor) } }
 
     private fun change(saved: () -> Unit = {}, action: suspend BookSession.() -> LedgerSnapshot) {
         val current = mutableState.value as? Workspace.Book ?: return
@@ -633,7 +651,8 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         viewModelScope.launch {
             try {
                 val snapshot = book.action()
-                val updateAlerts = current.paymentAlerts && (
+                val updateAlerts = current.paymentAlerts && snapshot.currency == MoneyCurrency.RUB &&
+                    current.snapshot.currency == MoneyCurrency.RUB && (
                     current.snapshot.planningEvents != snapshot.planningEvents ||
                     current.snapshot.calendarMatchEvents != snapshot.calendarMatchEvents ||
                     current.snapshot.history != snapshot.history
@@ -728,16 +747,19 @@ class MainActivity : ComponentActivity() {
                                     saveBonusProgram = model::saveBonusProgram, saveBonusEntry = model::saveBonusEntry, changePassword = model::changePassword, saveDeposit = model::saveDeposit, savePlan = model::savePlan, saveCatalog = model::saveCatalog, saveCalendarMatch = model::saveCalendarMatch,
                                     paymentAlerts = workspace.paymentAlerts,
                                     setPaymentAlerts = ::requestPaymentAlerts,
+                                    selectCurrency = model::selectCurrency,
                                 )
                             if (workspace.statement != null) {
                                 ru.crown.finance.ui.StatementReview(
                                     workspace.statement, workspace.snapshot, commands, model::dismissStatement,
                                 )
                             } else {
-                                FinanceScreen(
-                                    DemoState.Ready(workspace.snapshot), {}, workspace.name, { model.closeBook() },
-                                    commands, notice = workspace.message,
-                                )
+                                key(workspace.number, workspace.snapshot.currency) {
+                                    FinanceScreen(
+                                        DemoState.Ready(workspace.snapshot), {}, workspace.name, { model.closeBook() },
+                                        commands, notice = workspace.message,
+                                    )
+                                }
                             }
                         }
                     }

@@ -71,6 +71,7 @@ import ru.crown.finance.ledger.usableRules
 import ru.crown.finance.ledger.AccountBalance
 import ru.crown.finance.ledger.AccountKind
 import ru.crown.finance.ledger.LedgerSnapshot
+import ru.crown.finance.ledger.MoneyCurrency
 import ru.crown.finance.ledger.Operation
 import ru.crown.finance.ledger.OperationKind
 import ru.crown.finance.ledger.OperationHistory
@@ -160,6 +161,12 @@ internal fun FinanceScreen(
         topBar = {
             Column {
                 BookBar(bookName, leave)
+                if (snapshot != null && snapshot.availableCurrencies.size > 1 && commands?.selectCurrency != null) {
+                    Box(Modifier.padding(horizontal = 20.dp)) {
+                        Choice("Валюта", snapshot.currency, snapshot.availableCurrencies, MoneyCurrency::name,
+                            !commands.busy, commands.selectCurrency)
+                    }
+                }
                 if (notice != null) {
                     Box(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) { StatusText(notice) }
                 }
@@ -286,7 +293,7 @@ internal fun FinanceScreen(
             EditorSection.Rules -> CategoryRulesEditor(snapshot, commands, closeEditor)
             EditorSection.Organization -> OrganizationEditor(snapshot, commands, closeEditor)
             EditorSection.OperationTags -> tagOperation?.let { OperationTagsEditor(it, snapshot, commands, closeEditor) }
-            EditorSection.Account -> AccountEditor(snapshot.month, snapshot.banks.filterNot { snapshot.catalogArchived(CatalogType.Bank, it.id) }, commands, closeEditor)
+            EditorSection.Account -> AccountEditor(snapshot.month, snapshot.banks.filterNot { snapshot.catalogArchived(CatalogType.Bank, it.id) }, commands, closeEditor, snapshot.currency)
             EditorSection.Operation -> OperationEditor(
                 snapshot.selectableAccounts(correction), snapshot.selectableCategories(correction), snapshot.month, journalQuery.accountId, commands, closeEditor, correction,
                 rules = snapshot.usableRules(),
@@ -382,7 +389,7 @@ private fun OperationsPage(
             PageTitle("Операции", monthLabel(snapshot.month))
             if (commands != null) {
                 MonthActions(commands)
-                if (snapshot.balances.isNotEmpty()) {
+                if (snapshot.currency == MoneyCurrency.RUB && snapshot.balances.isNotEmpty()) {
                     TextButton(commands.chooseStatement, enabled = !commands.busy) { Text("Импорт выписки") }
                 }
                 commands.error?.let { FormError(it) }
@@ -405,7 +412,7 @@ private fun OperationsPage(
             BalancePanel(
                 "Остаток на ${snapshot.month.atEndOfMonth().format(DayFormat)}",
                 filter?.minor ?: snapshot.totalMinor,
-                snapshot.takeIf { filter == null },
+                snapshot.takeIf { filter == null }, currency = snapshot.currency,
             )
         }
         for ((date, dayRows) in rows.groupBy(Operation::date)) {
@@ -442,7 +449,7 @@ private fun AccountsPage(
         item("header") {
             PageTitle("Счета", "Остатки на ${snapshot.month.atEndOfMonth().format(DayFormat)}")
             Spacer(Modifier.height(16.dp))
-            BalancePanel("Всего на счетах", snapshot.totalMinor)
+            BalancePanel("Всего на счетах", snapshot.totalMinor, currency = snapshot.currency)
             if (reconcile != null) OutlinedButton(reconcile, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Сверка остатков") }
             if (manage != null) OutlinedButton(manage, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Управление счетами") }
             Spacer(Modifier.height(20.dp))
@@ -466,7 +473,7 @@ private fun AccountsPage(
                         val kind = balance.account.kind.takeUnless { it == AccountKind.Other }?.title
                         val caption = listOfNotNull(bank, kind, "В архиве".takeIf { snapshot.catalogArchived(CatalogType.Account, balance.account.id) }).joinToString(" · ")
                         if (caption.isNotEmpty()) Text(caption, style = MaterialTheme.typography.bodySmall)
-                        Text(money(balance.minor), style = MaterialTheme.typography.bodyLarge)
+                        Text(money(balance.minor, currency = snapshot.currency), style = MaterialTheme.typography.bodyLarge)
                     }
                     Icon(
                         painterResource(R.drawable.ic_chevron),
@@ -503,12 +510,17 @@ private fun PageTitle(title: String, subtitle: String) {
 }
 
 @Composable
-private fun BalancePanel(label: String, total: BigInteger, snapshot: LedgerSnapshot? = null) {
+private fun BalancePanel(
+    label: String,
+    total: BigInteger,
+    snapshot: LedgerSnapshot? = null,
+    currency: MoneyCurrency = snapshot?.currency ?: MoneyCurrency.RUB,
+) {
     Surface(color = MoneyPanel, contentColor = Color.White, shape = RoundedCornerShape(20.dp)) {
         Column(Modifier.fillMaxWidth().padding(18.dp)) {
             Text(label, color = MoneyPanelLabel, style = MaterialTheme.typography.labelLarge)
             Text(
-                money(total), style = MaterialTheme.typography.headlineMedium,
+                money(total, currency = currency), style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 3.dp),
             )
             if (snapshot != null) {
@@ -516,13 +528,13 @@ private fun BalancePanel(label: String, total: BigInteger, snapshot: LedgerSnaps
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     if (maxWidth < 255.dp || LocalDensity.current.fontScale >= 1.35f) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PanelMetric("Поступления", snapshot.incomeMinor)
-                            PanelMetric("Расходы", -snapshot.expenseMinor)
+                            PanelMetric("Поступления", snapshot.incomeMinor, currency)
+                            PanelMetric("Расходы", -snapshot.expenseMinor, currency)
                         }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            PanelMetric("Поступления", snapshot.incomeMinor, Modifier.weight(1f))
-                            PanelMetric("Расходы", -snapshot.expenseMinor, Modifier.weight(1f))
+                            PanelMetric("Поступления", snapshot.incomeMinor, currency, Modifier.weight(1f))
+                            PanelMetric("Расходы", -snapshot.expenseMinor, currency, Modifier.weight(1f))
                         }
                     }
                 }
@@ -532,10 +544,10 @@ private fun BalancePanel(label: String, total: BigInteger, snapshot: LedgerSnaps
 }
 
 @Composable
-private fun PanelMetric(label: String, minor: BigInteger, modifier: Modifier = Modifier) {
+private fun PanelMetric(label: String, minor: BigInteger, currency: MoneyCurrency, modifier: Modifier = Modifier) {
     Column(modifier) {
         Text(label, color = MoneyPanelLabel, style = MaterialTheme.typography.labelMedium)
-        Text(money(minor, signed = true), style = MaterialTheme.typography.titleMedium)
+        Text(money(minor, signed = true, currency = currency), style = MaterialTheme.typography.titleMedium)
     }
 }
 
@@ -567,7 +579,7 @@ private fun OperationItem(
     ) {
         BoxWithConstraints(Modifier.heightIn(min = 62.dp).padding(horizontal = 12.dp, vertical = 9.dp)) {
             val stacked = maxWidth < 270.dp || LocalDensity.current.fontScale >= 1.35f
-            val amount = money(movement, signed = accountId != null || operation.kind != OperationKind.Transfer)
+            val amount = money(movement, signed = accountId != null || operation.kind != OperationKind.Transfer, currency = snapshot.currency)
             if (stacked) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     OperationCaption(operation, snapshot)
@@ -631,7 +643,7 @@ private fun OperationDetails(
                 )
                 Text(operation.description, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    money(operation.displayedAmount(), signed = operation.kind != OperationKind.Transfer),
+                    money(operation.displayedAmount(), signed = operation.kind != OperationKind.Transfer, currency = snapshot.currency),
                     style = MaterialTheme.typography.headlineMedium,
                 )
                 Text(operation.date.format(DayFormat), style = MaterialTheme.typography.bodyMedium)
@@ -645,11 +657,11 @@ private fun OperationDetails(
                     if (source != null) {
                         Text("Исходная покупка", style = MaterialTheme.typography.labelLarge)
                         Text(source.description)
-                        Text("${source.date.format(DayFormat)} · ${money(source.amountMinor)}")
+                        Text("${source.date.format(DayFormat)} · ${money(source.amountMinor, currency = snapshot.currency)}")
                         AllocationSummary(source, snapshot)
                     }
                 }
-                if (operation.feeMinor != 0L) Text("Комиссия ${money(operation.feeMinor)}")
+                if (operation.feeMinor != 0L) Text("Комиссия ${money(operation.feeMinor, currency = snapshot.currency)}")
                 if (cancelled) FormError("Операция отменена")
                 if (history != null && history.revisions.size > 1) RevisionList(history, snapshot)
             }
@@ -703,9 +715,13 @@ private fun ReportsPage(snapshot: LedgerSnapshot, commands: BookCommands?, openD
             PageTitle("Отчёты", monthLabel(snapshot.month))
             if (commands != null) {
                 MonthActions(commands)
-                OutlinedButton(openDeposits) { Text("Вклады · прогноз процентов") }
-                OutlinedButton(openPlanning) { Text("Бюджеты и цели") }
-                OutlinedButton(openCalendars) { Text("Регулярные платежи") }
+                if (snapshot.currency == MoneyCurrency.RUB) {
+                    OutlinedButton(openDeposits) { Text("Вклады · прогноз процентов") }
+                    OutlinedButton(openPlanning) { Text("Бюджеты и цели") }
+                    OutlinedButton(openCalendars) { Text("Регулярные платежи") }
+                } else {
+                    Text("Вклады и планы доступны в разделе RUB.")
+                }
             }
             Spacer(Modifier.height(12.dp))
             BalancePanel("Остаток на конец месяца", snapshot.totalMinor, snapshot)
@@ -730,7 +746,7 @@ private fun ReportsPage(snapshot: LedgerSnapshot, commands: BookCommands?, openD
             items(group) { row ->
                 Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                     Text(row.name, style = MaterialTheme.typography.titleSmall)
-                    Text(money(row.minor), style = MaterialTheme.typography.bodyLarge)
+                    Text(money(row.minor, currency = snapshot.currency), style = MaterialTheme.typography.bodyLarge)
                 }
                 HorizontalDivider()
             }
@@ -772,7 +788,7 @@ private fun AllocationSummary(operation: Operation, snapshot: LedgerSnapshot) {
         Text("По категориям", style = MaterialTheme.typography.labelLarge)
         for (part in operation.parts) {
             val name = snapshot.categories.firstOrNull { it.id == part.categoryId }?.name ?: "Без категории"
-            Text("$name · ${money(part.amountMinor)}", style = MaterialTheme.typography.bodyMedium)
+            Text("$name · ${money(part.amountMinor, currency = snapshot.currency)}", style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -793,8 +809,8 @@ private fun RevisionList(history: OperationHistory, snapshot: LedgerSnapshot) {
         Text(listOfNotNull(label, time).joinToString(" · "), style = MaterialTheme.typography.labelMedium)
         Text(value.description)
         AllocationSummary(value, snapshot)
-        Text("${value.date.format(DayFormat)} · ${money(value.displayedAmount())} · ${value.accountCaption(snapshot)}")
-        if (value.feeMinor != 0L) Text("Комиссия ${money(value.feeMinor)}")
+        Text("${value.date.format(DayFormat)} · ${money(value.displayedAmount(), currency = snapshot.currency)} · ${value.accountCaption(snapshot)}")
+        if (value.feeMinor != 0L) Text("Комиссия ${money(value.feeMinor, currency = snapshot.currency)}")
     }
     HorizontalDivider(Modifier.padding(vertical = 4.dp))
 }
@@ -819,9 +835,10 @@ private fun Operation.displayedAmount(): Long =
 internal fun monthLabel(month: YearMonth): String =
     month.format(MonthFormat).replaceFirstChar { it.titlecase(Russian) }
 
-internal fun money(minor: Long, signed: Boolean = false): String = money(minor.toBigInteger(), signed)
+internal fun money(minor: Long, signed: Boolean = false, currency: MoneyCurrency = MoneyCurrency.RUB): String =
+    money(minor.toBigInteger(), signed, currency)
 
-internal fun money(minor: BigInteger, signed: Boolean = false): String {
+internal fun money(minor: BigInteger, signed: Boolean = false, currency: MoneyCurrency = MoneyCurrency.RUB): String {
     val formatter = NumberFormat.getNumberInstance(Russian).apply {
         minimumFractionDigits = 2
         maximumFractionDigits = 2
@@ -831,5 +848,5 @@ internal fun money(minor: BigInteger, signed: Boolean = false): String {
         signed && minor.signum() > 0 -> "+"
         else -> ""
     }
-    return sign + formatter.format(BigDecimal(minor, 2).abs()) + "\u00A0₽"
+    return sign + formatter.format(BigDecimal(minor, 2).abs()) + "\u00A0" + currency.symbol
 }

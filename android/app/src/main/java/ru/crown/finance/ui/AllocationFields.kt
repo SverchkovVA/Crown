@@ -20,6 +20,7 @@ import ru.crown.finance.ledger.catalogArchived
 import ru.crown.finance.ledger.Allocation
 import ru.crown.finance.ledger.Category
 import ru.crown.finance.ledger.LedgerSnapshot
+import ru.crown.finance.ledger.MoneyCurrency
 import ru.crown.finance.ledger.Operation
 import ru.crown.finance.ledger.OperationKind
 import ru.crown.finance.ledger.allocations
@@ -35,6 +36,7 @@ internal fun AllocationFields(
     rows: List<DraftAllocation>,
     categories: List<Category>,
     busy: Boolean,
+    currency: MoneyCurrency = MoneyCurrency.RUB,
     change: (List<DraftAllocation>) -> Unit,
 ) {
     for ((index, row) in rows.withIndex()) {
@@ -49,7 +51,7 @@ internal fun AllocationFields(
             Entry(
                 row.amount,
                 { text -> change(rows.mapIndexed { i, part -> if (i == index) part.copy(amount = text.take(24)) else part }) },
-                "Сумма части ${index + 1}, ₽", busy, KeyboardType.Decimal,
+                "Сумма части ${index + 1}, ${currency.symbol}", busy, KeyboardType.Decimal,
             )
             if (rows.size > 2) TextButton(
                 { change(rows.filterIndexed { i, _ -> i != index }) }, enabled = !busy,
@@ -140,11 +142,11 @@ internal fun RefundEditor(
         for ((index, part) in rows.withIndex()) {
             val name = snapshot.categories.firstOrNull { it.id == part.categoryId }?.name ?: "Без категории"
             val limit = available[index].amountMinor
-            Text("$name · доступно ${money(limit)}", style = MaterialTheme.typography.bodyMedium)
+            Text("$name · доступно ${money(limit, currency = snapshot.currency)}", style = MaterialTheme.typography.bodyMedium)
             Entry(
                 part.amount, { text -> rows = rows.mapIndexed { i, row ->
                     if (i == index) row.copy(amount = text.take(24)) else row
-                } }, "Возврат части ${index + 1}, ₽", commands.busy, KeyboardType.Decimal,
+                } }, "Возврат части ${index + 1}, ${snapshot.currency.symbol}", commands.busy, KeyboardType.Decimal,
             )
         }
         DateEntry(date, { date = it }, "Дата · ДД.ММ.ГГГГ", commands.busy)
