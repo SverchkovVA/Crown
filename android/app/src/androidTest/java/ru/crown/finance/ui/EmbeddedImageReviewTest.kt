@@ -39,6 +39,7 @@ class EmbeddedImageReviewTest {
         val password = "synthetic-image".toCharArray()
         try {
             drawCard(source)
+            keepFixture(source, app.noBackupFilesDir, "ocr-card-synthetic.png")
             val image = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use {
                 recognizeImageDescriptor(app, it, ImageMode.Card)
             }
@@ -87,6 +88,66 @@ class EmbeddedImageReviewTest {
             check(scratch.canonicalFile.parentFile == app.cacheDir.canonicalFile)
             check(scratch.deleteRecursively())
         }
+    }
+
+    @Test fun localHistoryFindsSixMoneyRowsAndCanPrepareThemTogether() = runBlocking {
+        assumeTrue(imageRecognitionAvailable())
+        val app = rule.activity.applicationContext
+        val source = Files.createTempFile(app.cacheDir.toPath(), "history-proof-", ".png").toFile()
+        try {
+            drawHistory(source)
+            keepFixture(source, app.noBackupFilesDir, "ocr-history-synthetic.png")
+            val image = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use {
+                recognizeImageDescriptor(app, it, ImageMode.History)
+            }
+            assertEquals(6, image.rows.size)
+            assertEquals(1, image.nonCash)
+            val amounts = image.rows.map { requireNotNull(it.minor) * it.sign }
+            assertEquals(listOf(10125L, -2050L, -375L, 4200L, -710L, -990L), amounts)
+            assertTrue(image.rows.all { it.date == LocalDate.of(2026, 10, 24) && !it.cropped })
+            var prepared: StatementDocument? = null
+            rule.activity.runOnUiThread {
+                rule.activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                rule.activity.setContent { CrownTheme {
+                    ImageReviewScreen(image, null, { rows -> prepared = image.toStatement(rows) }, {})
+                } }
+            }
+            rule.onNodeWithText("Подготовить строки (0)").assertIsNotEnabled()
+            rule.onNodeWithText("Отметить все заполненные строки").performScrollTo().performClick()
+            rule.onNodeWithText("Подготовить строки (6)").assertIsDisplayed().performClick()
+            assertEquals(amounts, rule.runOnIdle { requireNotNull(prepared).rows.map(StatementRow::signedMinor) })
+        } finally {
+            check(source.canonicalFile.parentFile == app.cacheDir.canonicalFile)
+            check(source.delete())
+        }
+    }
+
+    private fun keepFixture(source: File, root: File, name: String) {
+        val directory = File(root, "synthetic-ui-proof").apply { mkdirs() }
+        source.copyTo(File(directory, name), overwrite = true)
+    }
+
+    private fun drawHistory(file: File) {
+        val bitmap = Bitmap.createBitmap(1000, 1700, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bitmap)
+            canvas.drawColor(Color.WHITE)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 24f }
+            canvas.drawText("05:10", 40f, 45f, paint)
+            paint.textSize = 40f
+            canvas.drawText("История операций", 40f, 120f, paint)
+            canvas.drawText("24 октября 2026", 40f, 200f, paint)
+            listOf("+101,25", "-20,50", "-3,75", "+42,00", "-7,10", "-9,90").forEachIndexed { index, amount ->
+                val baseline = 340f + index * 205
+                paint.textSize = 32f
+                canvas.drawText("Учебная покупка", 40f, baseline, paint)
+                paint.textSize = 40f
+                canvas.drawText("$amount RUB", 570f, baseline, paint)
+            }
+            paint.textSize = 28f
+            canvas.drawText("+1 бонус", 40f, 1530f, paint)
+            assertTrue(file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) })
+        } finally { bitmap.recycle() }
     }
 
     private fun drawCard(file: File) {

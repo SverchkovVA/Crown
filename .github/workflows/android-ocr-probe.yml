@@ -44,6 +44,10 @@ jobs:
       - name: Сборка и проверка изолированного кандидата
         working-directory: android
         run: ./gradlew -p ../tools/android-ocr-probe -PcrownOcrCandidateDir="$CROWN_OCR_CANDIDATE" --no-daemon assembleDebug assembleDebugAndroidTest lintDebug
+      - name: Сборка Android со встроенным локальным OCR
+        if: ${{ hashFiles('android/app/src/offlineOcr/AndroidManifest.xml') != '' }}
+        working-directory: android
+        run: ./gradlew -PcrownOcrCandidateDir="$CROWN_OCR_CANDIDATE" --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -51,5 +55,7 @@ jobs:
           path: |
             tools/android-ocr-probe/build/reports/lint-results-debug.xml
             ${{ runner.temp }}/crown-ocr-inputs/candidate-inputs.json
+            android/app/build/reports/lint-results-debug.xml
+            android/app/build/test-results/testDebugUnitTest/TEST-*.xml
           if-no-files-found: ignore
           retention-days: 14

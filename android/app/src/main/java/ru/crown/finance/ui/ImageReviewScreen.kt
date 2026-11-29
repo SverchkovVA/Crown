@@ -64,6 +64,7 @@ internal fun ImageReviewScreen(
         })
     }
     var highlighted by remember(image) { mutableStateOf<ImageRow?>(null) }
+    var enlarged by remember(image) { mutableStateOf(false) }
     val ready = image.rows.mapNotNull { row -> fields.getValue(row.index).read(row) }
     val accepted = ready.filter { fields.getValue(it.index).checked }
     val body = rememberLazyListState()
@@ -98,7 +99,12 @@ internal fun ImageReviewScreen(
         ) {
             item {
                 if (preview == null) FormError("Предпросмотр недоступен. Выберите снимок снова.")
-                else ImageSourcePreview(preview, image, highlighted)
+                else {
+                    ImageSourcePreview(preview, image, highlighted, enlarged)
+                    TextButton({ enlarged = !enlarged }) {
+                        Text(if (enlarged) "Свернуть снимок" else "Увеличить снимок")
+                    }
+                }
                 if (image.nonCash > 0) Text("Бонусных строк вне денежных операций: ${image.nonCash}")
                 Text("Сверьте сумму, дату и направление со снимком, затем отметьте проверенные строки.")
                 if (ready.isNotEmpty()) {
@@ -112,6 +118,7 @@ internal fun ImageReviewScreen(
                 val value = fields.getValue(row.index)
                 ImageReviewRow(row, value, preview != null, {
                     highlighted = row
+                    enlarged = true
                     scope.launch { body.scrollToItem(0) }
                 }) { edited -> fields = fields + (row.index to edited) }
             }
@@ -127,8 +134,8 @@ private fun decodePreview(jpeg: ByteArray): Bitmap? {
 }
 
 @Composable
-private fun ImageSourcePreview(bitmap: Bitmap, image: ImageRead, row: ImageRow?) {
-    Box(Modifier.fillMaxWidth().heightIn(max = 390.dp).aspectRatio(bitmap.width.toFloat() / bitmap.height)) {
+private fun ImageSourcePreview(bitmap: Bitmap, image: ImageRead, row: ImageRow?, enlarged: Boolean) {
+    Box(Modifier.fillMaxWidth().heightIn(max = if (enlarged) 460.dp else 156.dp).aspectRatio(bitmap.width.toFloat() / bitmap.height)) {
         Image(bitmap.asImageBitmap(), "Исходный снимок", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         if (row != null) Canvas(Modifier.fillMaxSize()) {
             val scale = minOf(size.width / image.width, size.height / image.height)

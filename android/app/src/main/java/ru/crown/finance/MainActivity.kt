@@ -392,7 +392,7 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         val month = choices.maxOfOrNull { YearMonth.from(it.operation.date) } ?: current.snapshot.month
         change(saved = {
             val saved = mutableState.value as? Workspace.Book
-            if (saved != null) mutableState.value = saved.copy(statement = null, message = "Выбранные строки выписки обработаны")
+            if (saved != null) mutableState.value = saved.copy(statement = null, message = if (document.kind == "ocr") "Выбранные строки снимка обработаны" else "Выбранные строки выписки обработаны")
         }) { update(month, activeCurrency) { importStatement(document, account, choices) } }
     }
 
