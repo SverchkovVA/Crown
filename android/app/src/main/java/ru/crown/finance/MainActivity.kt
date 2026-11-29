@@ -39,6 +39,8 @@ import ru.crown.finance.ledger.ImageMode
 import ru.crown.finance.ledger.ImageRead
 import ru.crown.finance.ledger.ReviewedImageRow
 import ru.crown.finance.ledger.toStatement
+import ru.crown.finance.ledger.InvestmentPosition
+import ru.crown.finance.ledger.InvestmentVersion
 import ru.crown.finance.ledger.JournalExport
 import ru.crown.finance.ledger.JournalFormat
 import ru.crown.finance.ledger.Operation
@@ -682,6 +684,11 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         change(saved) { update(current.snapshot.month, activeCurrency) { saveCatalog(expected, value) } }
     }
 
+    fun saveInvestment(id: String, value: InvestmentPosition, expected: InvestmentVersion?, archived: Boolean, saved: () -> Unit) {
+        val current = mutableState.value as? Workspace.Book ?: return
+        change(saved) { update(current.snapshot.month, activeCurrency) { saveInvestment(id, value, expected, archived) } }
+    }
+
     fun savePlan(id: String, name: String, value: ru.crown.finance.ledger.PlanningConditions, expected: ru.crown.finance.ledger.PlanningEvent?, archived: Boolean, saved: () -> Unit) {
         val current = mutableState.value as? Workspace.Book ?: return
         change(saved) { update(current.snapshot.month, activeCurrency) { savePlan(id, name, value, expected, archived) } }
@@ -842,6 +849,7 @@ class MainActivity : ComponentActivity() {
                                     setPaymentAlerts = ::requestPaymentAlerts,
                                     selectCurrency = model::selectCurrency,
                                     chooseImage = (::openImage).takeIf { imageRecognitionAvailable() && workspace.snapshot.currency == MoneyCurrency.RUB },
+                                    saveInvestment = model::saveInvestment,
                                 )
                             if (workspace.image != null) {
                                 ru.crown.finance.ui.ImageReviewScreen(workspace.image, workspace.error, model::reviewImage, model::dismissImage)

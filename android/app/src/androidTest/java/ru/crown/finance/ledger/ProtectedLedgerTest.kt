@@ -507,7 +507,7 @@ class ProtectedLedgerTest {
     fun everyPublishedSchemaMigratesInsideSqlCipher() = runBlocking {
         withBooks { directory, _ ->
             System.loadLibrary("sqlcipher")
-            for (version in 1..15) {
+            for (version in 1..16) {
                 val path = File(directory.parentFile, "migration-$version.db")
                 val key = ByteArray(32) { (it + version).toByte() }
                 val schema = InstrumentationRegistry.getInstrumentation().context.assets
@@ -578,6 +578,7 @@ class ProtectedLedgerTest {
                     assertEquals(if (version >= 3) 1 else 0, room.categories().all().size)
                     assertEquals(if (version >= 14) 1 else 0, room.catalog().events().size)
                     assertTrue(room.calendarMatches().events().isEmpty())
+                    assertTrue(room.investments().versions().isEmpty())
                     val legacyCatalogs = CatalogState.from(room.ledger().accounts().map(AccountRow::toAccount), room.categories().all().map(CategoryRow::toCategory), room.banks().all(), room.catalog().events())
                     assertTrue(legacyCatalogs.history.filter { it.sequence == 0L }.all { it.recordedAt == 0L })
                     assertEquals(if (version >= 14) "После переименования" else "Основной", legacyCatalogs.accounts.single().name)

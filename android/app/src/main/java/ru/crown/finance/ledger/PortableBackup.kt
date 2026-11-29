@@ -15,7 +15,8 @@ import javax.crypto.spec.SecretKeySpec
 
 private val signature = "CROWN-ANDROID-BACKUP".toByteArray(Charsets.US_ASCII)
 private const val RUB_ONLY_VERSION: Byte = 14
-private const val CURRENT_VERSION: Byte = 15
+private const val CURRENCIES_VERSION: Byte = 15
+private const val CURRENT_VERSION: Byte = 16
 private const val SALT_BYTES = 16
 private const val IV_BYTES = 12
 private const val TAG_BYTES = 16
@@ -41,6 +42,7 @@ internal data class BackupLedger(
     val planningEvents: List<PlanningEvent> = emptyList(),
     val catalogEvents: List<CatalogEvent> = emptyList(),
     val calendarMatchEvents: List<CalendarMatchEvent> = emptyList(),
+    val investmentVersions: List<InvestmentVersion> = emptyList(),
 ) {
     fun validate() {
         require(title.isNotBlank() && title.length <= 100)
@@ -87,6 +89,7 @@ internal data class BackupLedger(
         val history = assembleHistory(operations, revisions)
         validateRefunds(history)
         validateCalendarMatches(calendarMatchEvents, planningEvents, rubleIds, history)
+        validateInvestmentVersions(investmentVersions, catalog.accounts)
         require(statementReceipts.size <= MAX_ROWS)
         require(statementReceipts.map(StatementReceipt::sourceKey).distinct().size == statementReceipts.size)
         val versions = history.associate { it.id to it.revisions.map { revision -> revision.value.fingerprint() }.toSet() }
@@ -121,7 +124,11 @@ internal object PortableBackup {
         data.validate()
         val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
         val iv = ByteArray(IV_BYTES).also(random::nextBytes)
-        val version = if (data.accounts.any { it.currency != MoneyCurrency.RUB }) CURRENT_VERSION else RUB_ONLY_VERSION
+        val version = when {
+            data.investmentVersions.isNotEmpty() -> CURRENT_VERSION
+            data.accounts.any { it.currency != MoneyCurrency.RUB } -> CURRENCIES_VERSION
+            else -> RUB_ONLY_VERSION
+        }
         val header = signature + version + salt + iv
         val bytes = encode(data, version)
         try {
@@ -182,7 +189,7 @@ internal object PortableBackup {
                     out.text(account.name)
                     out.writeUTF(account.bankId.orEmpty())
                     out.text(account.kind.wireName)
-                    if (version >= CURRENT_VERSION) out.text(account.currency.name)
+                    if (version >= CURRENCIES_VERSION) out.text(account.currency.name)
                 }
                 out.writeInt(data.categories.size)
                 for (category in data.categories) {
@@ -235,6 +242,7 @@ internal object PortableBackup {
                 out.planning(data.planningEvents)
                 out.catalogEvents(data.catalogEvents)
                 out.calendarMatches(data.calendarMatchEvents)
+                if (version >= CURRENT_VERSION) out.investments(data.investmentVersions)
             }
             return content.toByteArray()
         } finally {
@@ -249,7 +257,7 @@ internal object PortableBackup {
             val name = data.text()
             val bank = if (version >= 6) data.readUTF().ifEmpty { null } else null
             val kind = if (version >= 6) AccountKind.fromWireName(data.text()) else AccountKind.Other
-            val currency = if (version >= 15) MoneyCurrency.fromCode(data.text()) else MoneyCurrency.RUB
+            val currency = if (version >= CURRENCIES_VERSION) MoneyCurrency.fromCode(data.text()) else MoneyCurrency.RUB
             Account(id, name, bank, kind, currency)
         }
         val categories = if (version >= 2) {
@@ -285,8 +293,9 @@ internal object PortableBackup {
         val planning = if (version >= 11) data.planning() else emptyList()
         val catalogs = if (version >= 13) data.catalogEvents() else emptyList()
         val calendarMatches = if (version >= 14) data.calendarMatches() else emptyList()
+        val investments = if (version >= CURRENT_VERSION) data.investments() else emptyList()
         require(data.read() == -1)
-        BackupLedger(title, accounts, operations, revisions, categories, periods, reconciliations, receipts, banks, organization, rules, bonuses, deposits, planning, catalogs, calendarMatches)
+        BackupLedger(title, accounts, operations, revisions, categories, periods, reconciliations, receipts, banks, organization, rules, bonuses, deposits, planning, catalogs, calendarMatches, investments)
     }
 
     private fun readBounded(stream: InputStream, limit: Int): ByteArray {

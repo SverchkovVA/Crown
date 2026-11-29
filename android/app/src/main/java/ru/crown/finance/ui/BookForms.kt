@@ -41,6 +41,8 @@ import ru.crown.finance.ledger.ImportChoice
 import ru.crown.finance.ledger.AccountKind
 import ru.crown.finance.ledger.MoneyCurrency
 import ru.crown.finance.ledger.ImageMode
+import ru.crown.finance.ledger.InvestmentPosition
+import ru.crown.finance.ledger.InvestmentVersion
 import ru.crown.finance.ledger.Bank
 import ru.crown.finance.ledger.TagEvent
 import ru.crown.finance.ledger.FilterEvent
@@ -94,6 +96,7 @@ internal data class BookCommands(
     val setPaymentAlerts: ((Boolean) -> Unit)? = null,
     val selectCurrency: ((MoneyCurrency) -> Unit)? = null,
     val chooseImage: ((ImageMode) -> Unit)? = null,
+    val saveInvestment: ((String, InvestmentPosition, InvestmentVersion?, Boolean, () -> Unit) -> Unit)? = null,
 )
 
 internal val datePattern = DateTimeFormatter.ofPattern("dd.MM.uuuu").withResolverStyle(ResolverStyle.STRICT)

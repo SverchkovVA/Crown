@@ -96,6 +96,7 @@ internal data class LedgerSnapshot(
     val planningEvents: List<PlanningEvent> = emptyList(),
     val catalogHistory: List<CatalogVersion> = emptyList(),
     val calendarMatchEvents: List<CalendarMatchEvent> = emptyList(),
+    val investmentVersions: List<InvestmentVersion> = emptyList(),
     val currency: MoneyCurrency = MoneyCurrency.RUB,
     val availableCurrencies: List<MoneyCurrency> = listOf(MoneyCurrency.RUB),
 ) {
