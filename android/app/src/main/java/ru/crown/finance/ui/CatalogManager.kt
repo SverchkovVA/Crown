@@ -35,7 +35,7 @@ internal fun CatalogManager(snapshot: LedgerSnapshot, type: CatalogType, command
     } else if (creating) {
         when (type) {
             CatalogType.Bank -> BankEditor(emptyList(), commands, back)
-            CatalogType.Account -> AccountEditor(snapshot.month, snapshot.banks.filterNot { snapshot.catalogArchived(CatalogType.Bank, it.id) }, commands, back)
+            CatalogType.Account -> AccountEditor(snapshot.month, snapshot.banks.filterNot { snapshot.catalogArchived(CatalogType.Bank, it.id) }, commands, back, snapshot.currency)
             CatalogType.Category -> CategoryEditor(snapshot.categories, commands, back, selectable = { !snapshot.catalogArchived(CatalogType.Category, it) }, showExisting = false)
         }
     } else {
@@ -104,6 +104,7 @@ internal fun CatalogEditForm(snapshot: LedgerSnapshot, expected: CatalogVersion,
     ) {
         Entry(name, { name = it.take(if (initial.type == CatalogType.Category) 80 else 100); clear() }, "Название", commands.busy)
         if (initial.type == CatalogType.Account) {
+            Text("Валюта: ${snapshot.balances.single { it.account.id == initial.id }.account.currency.name}")
             Choice("Вид счёта", AccountKind.fromWireName(requireNotNull(kind)), AccountKind.entries, AccountKind::title, !commands.busy) { kind = it.wireName; clear() }
             val banks = snapshot.banks.filter { !snapshot.catalogArchived(CatalogType.Bank, it.id) || it.id == initial.bankId }
             Choice("Банк", bank, listOf(null) + banks.map(Bank::id), { id ->
