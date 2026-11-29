@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -307,6 +308,8 @@ internal fun CategoryEditor(categories: List<Category>, commands: BookCommands, 
     }
 }
 
+internal val EditorReady = SemanticsPropertyKey<Boolean>("EditorReady")
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Editor(
@@ -319,13 +322,15 @@ internal fun Editor(
     content: @Composable () -> Unit,
 ) {
     val focus = LocalFocusManager.current
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = { if (!commands.busy) close() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = sheet,
     ) {
         Column(
             Modifier.fillMaxWidth().imePadding().padding(start = 24.dp, end = 24.dp, bottom = 16.dp)
-                .testTag("operation-editor"),
+                .testTag("operation-editor")
+                .semantics { this[EditorReady] = sheet.isVisible && !sheet.isAnimationRunning },
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             WorkspaceTitle(title)

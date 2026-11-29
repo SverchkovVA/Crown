@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -210,6 +211,7 @@ class JournalUiTest {
         rule.onNodeWithText("Выбрать: покупка").performScrollTo().performClick()
         rule.onNodeWithText("Учебная покупка", substring = true).performClick()
         rule.onNodeWithText("Продолжить").performClick()
+        waitForEditor()
         rule.onNode(hasText("Возврат части 1, ₽") and hasSetTextAction()).performTextReplacement("2.00")
         rule.onNodeWithText("Сохранить возврат").performClick()
         rule.onNodeWithText("Добавить операции (1)").assertIsNotEnabled()
@@ -217,6 +219,7 @@ class JournalUiTest {
         rule.onNodeWithTag("statement-rows").performScrollToNode(hasText("Настроить строку 1"))
         rule.onNodeWithTag("statement-rows").performScrollToNode(hasText("Настроить строку 1"))
         rule.onNodeWithText("Настроить строку 1").performScrollTo().performClick()
+        waitForEditor()
         rule.onNode(hasText("Возврат части 1, ₽") and hasSetTextAction()).performTextReplacement("1.50")
         rule.onNodeWithText("Сохранить возврат").performClick()
         assertNull(written)
@@ -364,6 +367,7 @@ class JournalUiTest {
                 }), {})
             } }
         }
+        waitForEditor()
         val existingTag = rule.onNode(hasText("Поездка") and hasClickAction()).performScrollTo()
         existingTag.assertIsDisplayed().performClick()
         try {
@@ -875,8 +879,11 @@ class JournalUiTest {
         rule.onNodeWithContentDescription("Изменить: Продукты").assertDoesNotExist()
         rule.onNodeWithText("Новая категория").assertIsDisplayed()
         rule.onNodeWithContentDescription("Показывать архив").performClick()
-        rule.onNodeWithContentDescription("Изменить: Продукты").assertIsDisplayed().performClick()
-        rule.onNodeWithText("История записи").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("Изменить: Продукты").assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        waitForEditor()
+        rule.onNodeWithText("История записи").performScrollTo().assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
         rule.onNodeWithText("Версий: 2").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("Исходные данные · дата не сохранялась").performScrollTo().assertIsDisplayed()
         fullyVisible("Изменить категорию")
@@ -938,6 +945,13 @@ class JournalUiTest {
             bounds.left >= window.left - 1 && bounds.top >= window.top - 1 &&
             bounds.right <= window.right + 1 && bounds.bottom <= window.bottom + 1 &&
             bounds.width >= node.size.width - 1 && bounds.height >= node.size.height - 1)
+    }
+
+    private fun waitForEditor() {
+        rule.waitUntil(8_000) {
+            rule.onAllNodesWithTag("operation-editor").fetchSemanticsNodes()
+                .any { it.config.getOrNull(EditorReady) == true }
+        }
     }
 
     private fun saveImage(name: String, editor: Boolean = true) {
