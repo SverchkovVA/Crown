@@ -40,7 +40,7 @@ final class OperationCandidates {
             this.proposals=Collections.unmodifiableList(proposals); this.nonCashRows=nonCashRows;
         }
     }
-    private static final Pattern CURRENCY=Pattern.compile("(?iu)(?<!\\p{L})(RUB|руб(?:лей|ля|ль)?\\.?|₽|USD|\\$|EUR|€)(?!\\p{L})");
+    private static final Pattern CURRENCY=Pattern.compile("(?iu)(?<!\\p{L})(RUB|руб(?:лей|ля|ль)?\\.?|₽|USD|\\$|EUR|€|CNY|юан(?:ь|я|ей)|JPY|¥|GBP|£|KZT|₸|BYN)(?!\\p{L})");
     private static final Pattern BONUS=Pattern.compile("(?iu)\\b(?:бонус\\p{L}*|балл\\p{L}*|points?)\\b");
     private static final Pattern AMOUNT=Pattern.compile("^([+-])?((?:\\d{1,3}(?: \\d{3})+|\\d+)(?:[.,]\\d{1,2})?)$");
     private static final Pattern DATE=Pattern.compile("(?<!\\d)(\\d+)[./](\\d+)[./](\\d+)(?!\\d)");
@@ -154,7 +154,12 @@ final class OperationCandidates {
                 String code=fallbackCurrency; boolean defaultCode=true;
                 if(currency.find()) {
                     String marker=currency.group().toUpperCase(Locale.ROOT);
-                    code=marker.equals("USD")||marker.equals("$")?"USD":marker.equals("EUR")||marker.equals("€")?"EUR":"RUB";
+                    if (marker.equals("USD") || marker.equals("$")) code = "USD";
+                    else if (marker.equals("EUR") || marker.equals("€")) code = "EUR";
+                    else if (marker.equals("CNY") || marker.startsWith("ЮАН")) code = "CNY";
+                    else if (marker.equals("JPY")) code = "JPY";
+                    else if (marker.equals("RUB") || marker.equals("₽") || marker.startsWith("РУБ")) code = "RUB";
+                    else code = "FX";
                     defaultCode=false;
                 }
                 String amount=clean(CURRENCY.matcher(raw).replaceAll("")).replaceAll("\\s+"," ");

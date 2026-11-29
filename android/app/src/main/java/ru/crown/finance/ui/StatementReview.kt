@@ -70,7 +70,7 @@ internal fun StatementReview(
         topBar = {
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
                 TextButton(close, enabled = !commands.busy) { Text("← Назад") }
-                WorkspaceTitle("Импорт выписки")
+                WorkspaceTitle(if (document.kind == "ocr") "Операции из снимка" else "Импорт выписки")
             }
         },
         bottomBar = {
@@ -115,7 +115,7 @@ internal fun StatementReview(
                 if (!activeAccount) Text("Для новых операций нужен действующий счёт. Архивный счёт можно связать с уже записанными операциями.")
                 if (account == null) Text("Сначала создайте счёт в книге")
                 else Choice(
-                    "Счёт выписки", account, snapshot.balances.map { it.account.id },
+                    if (document.kind == "ocr") "Счёт для операций" else "Счёт выписки", account, snapshot.balances.map { it.account.id },
                     { id -> snapshot.balances.first { it.account.id == id }.account.name }, !commands.busy,
                 ) {
                     account = it

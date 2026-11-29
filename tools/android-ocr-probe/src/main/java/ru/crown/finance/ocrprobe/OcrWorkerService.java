@@ -2,6 +2,7 @@ package ru.crown.finance.ocrprobe;
 
 import android.app.Service;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
@@ -12,14 +13,17 @@ import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.RemoteException;
 import android.util.AtomicFile;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.LocalDate;
+import java.util.ArrayList;
 
 /** Закрытая проба остановки отдельного процесса в случае зависшего чтения или JNI. */
 public final class OcrWorkerService extends Service {
-    static final int RUN = 1, CANCEL = 2, ACCEPTED = 3, RESULT = 4, REJECTED = 5;
+    public static final int RUN = 1, CANCEL = 2, ACCEPTED = 3, RESULT = 4, REJECTED = 5;
     static final long TIME_LIMIT_MS = 15_000;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Messenger endpoint = new Messenger(new Handler(Looper.getMainLooper(), this::handle));
@@ -64,31 +68,81 @@ public final class OcrWorkerService extends Service {
             return true;
         }
         int mode = message.arg1;
-        new Thread(() -> run(request, mode), "crown-ocr-worker").start();
+        int year = message.arg2 >= 1900 && message.arg2 <= 9999 ? message.arg2 : LocalDate.now().getYear();
+        new Thread(() -> run(request, mode, year), "crown-ocr-worker").start();
         return true;
     }
 
-    private void run(Request request, int mode) {
+    private void run(Request request, int mode, int year) {
         try (InputStream source = new ParcelFileDescriptor.AutoCloseInputStream(request.source);
              BoundedImageLoader.Image image = BoundedImageLoader.load(source, () -> false)) {
             BoundedOcrJob job = new BoundedOcrJob(localModels(), null);
             OperationCandidates.Result result = OperationCandidates.analyze(
                 OperationCandidates.fromWords(job.recognize(image.bitmap)),
-                image.bitmap.getWidth(), image.bitmap.getHeight(), 2026, "RUB",
+                image.bitmap.getWidth(), image.bitmap.getHeight(), year, "RUB",
                 mode == 1 ? OperationCandidates.Mode.HISTORY : OperationCandidates.Mode.CARD
             );
-            main.post(() -> finish(request, RESULT, result.proposals.size(), result.nonCashRows));
+            Bundle data = packet(image, result);
+            main.post(() -> finish(request, RESULT, result.proposals.size(), result.nonCashRows, data));
         } catch (IOException | RuntimeException | LinkageError failure) {
-            main.post(() -> finish(request, REJECTED, 0, 0));
+            main.post(() -> finish(request, REJECTED, 0, 0, null));
         }
     }
 
-    private void finish(Request request, int outcome, int rows, int nonCash) {
+    private void finish(Request request, int outcome, int rows, int nonCash, Bundle data) {
         if (active != request) return;
         active = null;
         main.removeCallbacks(request.timeout);
         request.client.getBinder().unlinkToDeath(request.ownerDeath, 0);
-        send(request.client, outcome, rows, nonCash);
+        Message result = Message.obtain(null, outcome, rows, nonCash);
+        if (data != null) result.setData(data);
+        try { request.client.send(result); } catch (RemoteException gone) { }
+    }
+
+    private static Bundle packet(BoundedImageLoader.Image image, OperationCandidates.Result result) throws IOException {
+        if (result.proposals.size() > 200) throw new IOException("Слишком много строк");
+        Bundle data = new Bundle();
+        data.putString("sha", image.sourceSha256);
+        data.putInt("width", image.bitmap.getWidth());
+        data.putInt("height", image.bitmap.getHeight());
+        data.putInt("nonCash", result.nonCashRows);
+        data.putByteArray("preview", previewJpeg(image.bitmap));
+        ArrayList<Bundle> rows = new ArrayList<>();
+        for (OperationCandidates.Proposal proposal : result.proposals) {
+            Bundle row = new Bundle();
+            row.putLong("minor", proposal.minor == null ? 0 : proposal.minor);
+            row.putInt("sign", proposal.sign);
+            row.putString("currency", proposal.currency);
+            if (proposal.date != null) row.putString("date", proposal.date.toString());
+            row.putBoolean("defaultCurrency", proposal.defaultCurrency);
+            row.putBoolean("defaultYear", proposal.defaultYear);
+            row.putBoolean("cropped", proposal.cropped);
+            row.putBoolean("ambiguous", proposal.ambiguous);
+            row.putIntArray("bounds", new int[]{proposal.left, proposal.top, proposal.right, proposal.bottom});
+            rows.add(row);
+        }
+        data.putParcelableArrayList("rows", rows);
+        return data;
+    }
+
+    private static byte[] previewJpeg(Bitmap source) throws IOException {
+        int longSide = Math.max(source.getWidth(), source.getHeight());
+        Bitmap view = source;
+        if (longSide > 1600) {
+            int width = Math.max(1, source.getWidth() * 1600 / longSide);
+            int height = Math.max(1, source.getHeight() * 1600 / longSide);
+            view = Bitmap.createScaledBitmap(source, width, height, true);
+        }
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            for (int quality : new int[]{87, 71, 54}) {
+                out.reset();
+                if (view.compress(Bitmap.CompressFormat.JPEG, quality, out) && out.size() <= 300_000) {
+                    return out.toByteArray();
+                }
+            }
+            throw new IOException("Предпросмотр слишком большой");
+        } finally { if (view != source) view.recycle(); }
     }
 
     private void terminate(Request request) {

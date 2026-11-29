@@ -52,7 +52,16 @@ internal fun AccessScreen(
     restore: (CharArray, CharArray) -> Unit,
     cancelInspect: () -> Unit,
     inspect: (CharArray) -> Unit,
+    cancelImage: () -> Unit,
 ) {
+    if (state.imageBusy) {
+        WorkspaceSurface {
+            WorkspaceTitle("Распознавание снимка")
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            OutlinedButton(cancelImage, Modifier.fillMaxWidth()) { Text("Отменить распознавание") }
+        }
+        return
+    }
     if (state.inspectFile != null) {
         BackHandler(enabled = !state.busy, onBack = cancelInspect)
         InspectCopyForm(state, cancelInspect, inspect)

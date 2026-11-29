@@ -22,6 +22,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +35,10 @@ import ru.crown.finance.ledger.CredentialKind
 import ru.crown.finance.ledger.DemoRepository
 import ru.crown.finance.ledger.LedgerSnapshot
 import ru.crown.finance.ledger.MoneyCurrency
+import ru.crown.finance.ledger.ImageMode
+import ru.crown.finance.ledger.ImageRead
+import ru.crown.finance.ledger.ReviewedImageRow
+import ru.crown.finance.ledger.toStatement
 import ru.crown.finance.ledger.JournalExport
 import ru.crown.finance.ledger.JournalFormat
 import ru.crown.finance.ledger.Operation
@@ -67,6 +73,7 @@ internal sealed interface Workspace {
         val message: String? = null,
         val restoreFile: Uri? = null,
         val inspectFile: Uri? = null,
+        val imageBusy: Boolean = false,
     ) : Workspace {
         val creationForm get() = creating || numbers.isEmpty()
     }
@@ -80,6 +87,7 @@ internal sealed interface Workspace {
         val error: String? = null,
         val message: String? = null,
         val statement: StatementDocument? = null,
+        val image: ImageRead? = null,
         val paymentAlerts: Boolean = false,
     ) : Workspace
 }
@@ -96,6 +104,8 @@ internal enum class OutputFile(
 }
 
 private data class PendingFile(val kind: OutputFile, val bytes: ByteArray)
+private data class PendingImage(val number: Int, val value: ImageRead)
+private data class ImagePick(val number: Int, val mode: ImageMode)
 private data class PendingStatement(val book: Int, val document: StatementDocument)
 
 internal class CrownViewModel(application: Application) : AndroidViewModel(application) {
@@ -108,6 +118,9 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
     private var lockRequested = false
     private var pendingFile: PendingFile? = null
     private var statementPickerBook: Int? = null
+    private var imagePick: ImagePick? = null
+    private var pendingImage: PendingImage? = null
+    private var imageJob: Job? = null
     private var notificationRequestBook: Int? = null
     private var pendingStatement: PendingStatement? = null
     private val mutableState = MutableStateFlow<Workspace>(Workspace.Access(locations.numbers()))
@@ -137,6 +150,7 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         val current = mutableState.value as? Workspace.Access ?: return
         if (current.busy || (number != null && number !in current.numbers)) return
         pendingStatement = null
+        clearPendingImage()
         mutableState.value = Workspace.Access(current.numbers, selected = number)
     }
 
@@ -144,6 +158,7 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         val current = mutableState.value as? Workspace.Access ?: return
         if (current.busy) return
         pendingStatement = null
+        clearPendingImage()
         mutableState.value = Workspace.Access(current.numbers, selected = null, creating = true)
     }
 
@@ -201,12 +216,14 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
                     session = book
                     candidate = null
                     val statement = pendingStatement?.takeIf { it.book == number }
+                    val image = pendingImage?.takeIf { it.number == number }
                     mutableState.value = Workspace.Book(
-                        number, book.identity.name, snapshot, recoveryCode, statement = statement?.document,
+                        number, book.identity.name, snapshot, recoveryCode, statement = statement?.document, image = image?.value,
                         paymentAlerts = reminders.getOrDefault(false),
                         error = "Не удалось обновить напоминания о платежах".takeIf { reminders.isFailure },
                     )
                     if (statement != null) pendingStatement = null
+                    if (image != null) pendingImage = null
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -259,6 +276,74 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
                 backupPassword.fill(' ')
             }
         }
+    }
+
+    fun beginImagePicker(mode: ImageMode): Boolean {
+        val current = mutableState.value as? Workspace.Book ?: return false
+        if (!imageRecognitionAvailable() || current.busy || current.snapshot.currency != MoneyCurrency.RUB || imagePick != null) return false
+        imagePick = ImagePick(current.number, mode)
+        return true
+    }
+
+    fun setImageFile(file: Uri?) {
+        val pick = imagePick ?: return
+        imagePick = null
+        if (file == null || file.scheme != "content") return
+        if ((mutableState.value as? Workspace.Book)?.number == pick.number) closeBook(background = true)
+        val current = mutableState.value as? Workspace.Access ?: return
+        if (current.busy || current.selected != pick.number) return
+        clearPendingImage()
+        pendingStatement = null
+        mutableState.value = current.copy(busy = true, imageBusy = true, message = null, error = null)
+        imageJob = viewModelScope.launch {
+            try {
+                val image = recognizeImage(getApplication(), file, pick.mode)
+                if (image.rows.isEmpty()) {
+                    image.previewJpeg.fill(0)
+                    mutableState.value = current.copy(error = "Денежные строки не найдены. Выберите полный снимок.")
+                } else {
+                    pendingImage = PendingImage(pick.number, image)
+                    mutableState.value = current.copy(message = "Снимок распознан. Откройте книгу для проверки полей.")
+                }
+            } catch (_: TimeoutCancellationException) {
+                mutableState.value = current.copy(error = "Распознавание заняло слишком много времени. Попробуйте меньший снимок.")
+            } catch (cancelled: CancellationException) {
+                mutableState.value = current
+                throw cancelled
+            } catch (failure: IllegalStateException) {
+                mutableState.value = current.copy(error = failure.message)
+            } catch (_: Exception) {
+                mutableState.value = current.copy(error = "Не удалось прочитать снимок")
+            } finally {
+                imageJob = null
+            }
+        }
+    }
+
+    fun cancelImageRecognition() { imageJob?.cancel() }
+
+    fun reviewImage(rows: List<ReviewedImageRow>) {
+        val book = mutableState.value as? Workspace.Book ?: return
+        val image = book.image ?: return
+        if (book.busy || book.snapshot.currency != MoneyCurrency.RUB) return
+        try {
+            val statement = image.toStatement(rows)
+            image.previewJpeg.fill(0)
+            mutableState.value = book.copy(image = null, statement = statement, error = null, message = null)
+        } catch (failure: IllegalArgumentException) {
+            mutableState.value = book.copy(error = failure.message ?: "Проверьте выбранные строки")
+        }
+    }
+
+    fun dismissImage() {
+        val book = mutableState.value as? Workspace.Book ?: return
+        book.image?.previewJpeg?.fill(0)
+        mutableState.value = book.copy(image = null, error = null, message = null)
+    }
+
+    private fun clearPendingImage() {
+        pendingImage?.value?.previewJpeg?.fill(0)
+        pendingImage = null
     }
 
     fun beginStatementPicker(): Boolean {
@@ -458,6 +543,7 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
                     lockRequested = true
                     return
                 }
+                current.image?.previewJpeg?.fill(0)
                 val previous = session
                 session = null
                 val numbers = locations.numbers()
@@ -681,6 +767,8 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         pendingFile?.bytes?.fill(0)
         pendingFile = null
         pendingStatement = null
+        clearPendingImage()
+        (mutableState.value as? Workspace.Book)?.image?.previewJpeg?.fill(0)
         try {
             session?.close()
         } finally {
@@ -699,6 +787,10 @@ class MainActivity : ComponentActivity() {
     }
     private val readCopy = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) model.setRestoreFile(result.data?.data)
+    }
+
+    private val readImage = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        model.setImageFile(result.data?.data.takeIf { result.resultCode == RESULT_OK })
     }
 
     private val readStatement = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -724,6 +816,7 @@ class MainActivity : ComponentActivity() {
                         restore = model::restore,
                         cancelInspect = { model.setInspectFile(null) },
                         inspect = model::inspectBackup,
+                        cancelImage = model::cancelImageRecognition,
                     )
                     is Workspace.Demo -> FinanceScreen(workspace.content, model::showDemo, "Учебная книга", { model.closeBook() })
                     is Workspace.Book -> {
@@ -748,8 +841,11 @@ class MainActivity : ComponentActivity() {
                                     paymentAlerts = workspace.paymentAlerts,
                                     setPaymentAlerts = ::requestPaymentAlerts,
                                     selectCurrency = model::selectCurrency,
+                                    chooseImage = (::openImage).takeIf { imageRecognitionAvailable() && workspace.snapshot.currency == MoneyCurrency.RUB },
                                 )
-                            if (workspace.statement != null) {
+                            if (workspace.image != null) {
+                                ru.crown.finance.ui.ImageReviewScreen(workspace.image, workspace.error, model::reviewImage, model::dismissImage)
+                            } else if (workspace.statement != null) {
                                 ru.crown.finance.ui.StatementReview(
                                     workspace.statement, workspace.snapshot, commands, model::dismissStatement,
                                 )
@@ -787,6 +883,19 @@ class MainActivity : ComponentActivity() {
             false
         } catch (_: SecurityException) {
             false
+        }
+    }
+
+    private fun openImage(mode: ImageMode) {
+        if (!model.beginImagePicker(mode)) return
+        try {
+            readImage.launch(localDocument(Intent.ACTION_OPEN_DOCUMENT).setType("image/*"))
+        } catch (_: ActivityNotFoundException) {
+            model.setImageFile(null)
+            model.fileManagerError("Не удалось открыть файловый менеджер")
+        } catch (_: SecurityException) {
+            model.setImageFile(null)
+            model.fileManagerError("Не удалось открыть файловый менеджер")
         }
     }
 

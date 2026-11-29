@@ -72,6 +72,7 @@ import ru.crown.finance.ledger.AccountBalance
 import ru.crown.finance.ledger.AccountKind
 import ru.crown.finance.ledger.LedgerSnapshot
 import ru.crown.finance.ledger.MoneyCurrency
+import ru.crown.finance.ledger.ImageMode
 import ru.crown.finance.ledger.Operation
 import ru.crown.finance.ledger.OperationKind
 import ru.crown.finance.ledger.OperationHistory
@@ -374,6 +375,7 @@ private fun OperationsPage(
     commands: BookCommands?,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var imageOptions by remember { mutableStateOf(false) }
     val accountRows = if (filter == null) snapshot.operations else snapshot.operations.filter {
         it.accountId == filter.account.id || it.destinationId == filter.account.id
     }
@@ -391,6 +393,12 @@ private fun OperationsPage(
                 MonthActions(commands)
                 if (snapshot.currency == MoneyCurrency.RUB && snapshot.balances.isNotEmpty()) {
                     TextButton(commands.chooseStatement, enabled = !commands.busy) { Text("Импорт выписки") }
+                }
+                commands.chooseImage?.let { openImage ->
+                    TextButton({ imageOptions = !imageOptions }, enabled = !commands.busy) { Text("Распознать снимок") }
+                    if (imageOptions) for (mode in ImageMode.entries) {
+                        OutlinedButton({ openImage(mode) }, Modifier.fillMaxWidth(), enabled = !commands.busy) { Text(mode.title) }
+                    }
                 }
                 commands.error?.let { FormError(it) }
                 if (snapshot.month in closedMonths(snapshot.periods)) Text("Месяц закрыт")
