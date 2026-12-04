@@ -230,6 +230,7 @@ from personal_finance.presentation.organization import (
     OrganizationPage,
     describe_query,
 )
+from personal_finance.presentation.pairing import PairingPane
 from personal_finance.presentation.periods import (
     PeriodChangeDialog,
     PeriodHistoryDialog,
@@ -1927,6 +1928,8 @@ class MainWindow(QMainWindow):
         appearance_layout.addRow("Тема оформления", self._themes.selector())
         appearance_layout.addRow(label("Выбор сохраняется на этом ПК и не меняет книгу.", "muted"))
         self.settings_tabs.addTab(appearance, "Оформление")
+        self.pairing_pane = PairingPane()
+        self.settings_tabs.addTab(self.pairing_pane, "Подключить телефон")
         layout.addWidget(self.settings_tabs, 1)
         self.close_book_button = button("Закрыть книгу", self.lock_book)
         self.close_book_button.setObjectName("closeBook")
@@ -3674,6 +3677,7 @@ class MainWindow(QMainWindow):
         present_form(dialog, panel, completed)
 
     def lock_book(self) -> None:
+        self.pairing_pane.reset()
         self._idle_lock_timer.stop()
         self._calendar_reminders.clear()
         self._clear_action_panels()

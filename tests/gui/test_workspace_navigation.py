@@ -68,6 +68,7 @@ def test_left_navigation_order_and_security_inside_last_settings(qtbot, session)
         "Распознавание и переводы",
         "Защита и копии",
         "Оформление",
+        "Подключить телефон",
     ]
     window.settings_tabs.setCurrentIndex(1)
     assert window.backup_status.isVisible()

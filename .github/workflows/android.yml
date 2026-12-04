@@ -20,6 +20,10 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [standard, lan]
     env:
       LC_ALL: C.UTF-8
     steps:
@@ -39,13 +43,23 @@ jobs:
           fi
       - name: Сборка, тесты и lint
         working-directory: android
-        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug
+        shell: bash
+        env:
+          CROWN_ANDROID_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          if [[ $CROWN_ANDROID_MODE == lan ]]; then
+            ./gradlew --no-daemon -PcrownLanPreview=true :app:assembleLanDebug :app:testLanDebugUnitTest :app:lintLanDebug
+          else
+            ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: android-check
+          name: android-${{ matrix.mode }}-check
           path: |
-            android/app/build/test-results/testDebugUnitTest/*.xml
+            android/app/build/test-results/test*DebugUnitTest/*.xml
+            android/app/build/reports/lint-results-*Debug.xml
             android/app/build/reports/lint-results-debug.xml
           if-no-files-found: ignore
           retention-days: 14

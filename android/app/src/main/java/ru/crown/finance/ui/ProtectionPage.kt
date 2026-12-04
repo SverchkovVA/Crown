@@ -59,6 +59,9 @@ internal fun ProtectionPage(
             }
             commands.error?.let { FormError(it) }
         }
+        commands?.pairComputer?.let { open ->
+            OutlinedButton(open, enabled = !commands.busy) { Text("Подключить компьютер") }
+        }
         Text("Защита и копии", style = MaterialTheme.typography.titleLarge)
         OutlinedButton(changePassword) { Text("Сменить парольную фразу") }
         Text("Зашифрованную копию можно перенести на другой телефон и открыть с паролем копии.")

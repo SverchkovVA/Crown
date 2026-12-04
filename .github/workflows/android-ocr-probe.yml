@@ -52,6 +52,10 @@ jobs:
         if: ${{ hashFiles('android/app/src/offlineOcr/AndroidManifest.xml') != '' }}
         working-directory: android
         run: ./gradlew -PcrownOcrCandidateDir="$CROWN_OCR_CANDIDATE" --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug
+      - name: Сборка Android с локальным OCR и LAN
+        if: ${{ hashFiles('android/app/src/offlineOcr/AndroidManifest.xml') != '' && hashFiles('android/app/src/lan/AndroidManifest.xml') != '' }}
+        working-directory: android
+        run: ./gradlew -PcrownOcrCandidateDir="$CROWN_OCR_CANDIDATE" -PcrownLanPreview=true --no-daemon :app:assembleLanDebug :app:testLanDebugUnitTest :app:lintLanDebug
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -61,5 +65,7 @@ jobs:
             ${{ runner.temp }}/crown-ocr-inputs/candidate-inputs.json
             android/app/build/reports/lint-results-debug.xml
             android/app/build/test-results/testDebugUnitTest/TEST-*.xml
+            android/app/build/reports/lint-results-lanDebug.xml
+            android/app/build/test-results/testLanDebugUnitTest/TEST-*.xml
           if-no-files-found: ignore
           retention-days: 14

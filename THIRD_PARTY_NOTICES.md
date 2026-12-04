@@ -75,3 +75,13 @@ Tesseract и модели имеют Apache-2.0; лицензии всех тр�
 нормализации пикселей перед Tesseract. Новых пакетов и обновлений версий нет.
 Полный текст лицензии Pillow входит в существующий комплект
 [уведомлений Python-пакетов](docs/legal/python-packages/manifest.json).
+
+## Локальное QR-сопряжение
+
+Windows использует cryptography 51.0.1 для временного сертификата TLS и
+Segno 1.6.6 для формирования QR. В каталог поставки входят тексты лицензий
+из закреплённых пакетов. Android использует ZXing core 3.5.4 в варианте LAN
+и включает его Apache-2.0 в каталог лицензий APK.
+[cryptography](https://pypi.org/project/cryptography/51.0.1/),
+[Segno](https://pypi.org/project/segno/1.6.6/),
+[ZXing](https://github.com/zxing/zxing/tree/zxing-3.5.4).

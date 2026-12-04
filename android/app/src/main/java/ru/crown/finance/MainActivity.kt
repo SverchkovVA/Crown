@@ -847,6 +847,7 @@ class MainActivity : ComponentActivity() {
                                     saveBonusProgram = model::saveBonusProgram, saveBonusEntry = model::saveBonusEntry, changePassword = model::changePassword, saveDeposit = model::saveDeposit, savePlan = model::savePlan, saveCatalog = model::saveCatalog, saveCalendarMatch = model::saveCalendarMatch,
                                     paymentAlerts = workspace.paymentAlerts,
                                     setPaymentAlerts = ::requestPaymentAlerts,
+                                    pairComputer = ru.crown.finance.pairing.pairingAction(this@MainActivity),
                                     selectCurrency = model::selectCurrency,
                                     chooseImage = (::openImage).takeIf { imageRecognitionAvailable() && workspace.snapshot.currency == MoneyCurrency.RUB },
                                     saveInvestment = model::saveInvestment,

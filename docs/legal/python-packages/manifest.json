@@ -220,5 +220,29 @@
     "version": "26.3",
     "path": "packaging/packaging-26.3.dist-info/licenses/LICENSE.BSD",
     "sha256": "b70e7e9b742f1cc6f948b34c16aa39ffece94196364bc88ff0d2180f0028fac5"
+  },
+  {
+    "package": "cryptography",
+    "version": "51.0.1",
+    "path": "cryptography/cryptography-51.0.1.dist-info/licenses/LICENSE",
+    "sha256": "3e0c7c091a948b82533ba98fd7cbb40432d6f1a9acbf85f5922d2f99a93ae6bb"
+  },
+  {
+    "package": "cryptography",
+    "version": "51.0.1",
+    "path": "cryptography/cryptography-51.0.1.dist-info/licenses/LICENSE.APACHE",
+    "sha256": "aac73b3148f6d1d7111dbca32099f68d26c644c6813ae1e4f05f6579aa2663fe"
+  },
+  {
+    "package": "cryptography",
+    "version": "51.0.1",
+    "path": "cryptography/cryptography-51.0.1.dist-info/licenses/LICENSE.BSD",
+    "sha256": "602c4c7482de6479dd2e9793cda275e5e63d773dacd1eca689232ab7008fb4fb"
+  },
+  {
+    "package": "segno",
+    "version": "1.6.6",
+    "path": "segno/segno-1.6.6.dist-info/licenses/LICENSE",
+    "sha256": "de6c85fccf5d52902aa13dfe2dc6d2a2a106fc3419ed438f3460f0d4b76a6935"
   }
 ]

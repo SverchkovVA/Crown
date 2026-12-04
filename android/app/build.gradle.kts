@@ -7,6 +7,7 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val lanPreview = providers.gradleProperty("crownLanPreview").orNull == "true"
 val ocrInput = providers.gradleProperty("crownOcrCandidateDir").orNull?.let { file(it) }
 val ocrAssets by tasks.registering(Copy::class) {
     onlyIf { ocrInput != null }
@@ -51,6 +52,19 @@ android {
         if (ocrInput != null) ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
+    if (lanPreview) {
+        flavorDimensions += "network"
+        productFlavors.create("lan") {
+            dimension = "network"
+            applicationIdSuffix = ".lan"
+            versionNameSuffix = "-lan"
+            versionCode = 31
+            versionName = if (ocrInput == null) "0.1.0-dev31" else "0.1.0-dev31-ocr"
+        }
+    } else {
+        sourceSets["main"].java.srcDir("src/noLan/java")
+    }
+
     buildFeatures { compose = true }
     sourceSets["main"].assets.srcDir(rootProject.file("../shared/android-fixtures"))
     sourceSets["androidTest"].assets.srcDir(layout.projectDirectory.dir("schemas"))
@@ -78,12 +92,13 @@ ksp { arg("room.schemaLocation", layout.projectDirectory.dir("schemas").asFile.p
 
 if (ocrInput != null) {
     tasks.named("preBuild") { dependsOn(ocrAssets) }
-    tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    tasks.matching { it.name.startsWith("pre") && it.name.endsWith("ReleaseBuild") }.configureEach {
         doFirst { error("Локальный OCR-кандидат доступен в проверочной debug-сборке") }
     }
 }
 
 dependencies {
+    if (lanPreview) add("lanImplementation", "com.google.zxing:core:3.5.4")
     ocrInput?.let { dir ->
         implementation(files(dir.resolve("tesseract4android-4.9.0.aar")))
         implementation("androidx.exifinterface:exifinterface:1.4.2")

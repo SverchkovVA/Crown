@@ -94,6 +94,7 @@ internal data class BookCommands(
     val saveCalendarMatch: (ru.crown.finance.ledger.PlanningEvent, ru.crown.finance.ledger.CalendarPaymentKey, ru.crown.finance.ledger.CalendarMatchEvent?, Operation?, () -> Unit) -> Unit,
     val paymentAlerts: Boolean = false,
     val setPaymentAlerts: ((Boolean) -> Unit)? = null,
+    val pairComputer: (() -> Unit)? = null,
     val selectCurrency: ((MoneyCurrency) -> Unit)? = null,
     val chooseImage: ((ImageMode) -> Unit)? = null,
     val saveInvestment: ((String, InvestmentPosition, InvestmentVersion?, Boolean, () -> Unit) -> Unit)? = null,
