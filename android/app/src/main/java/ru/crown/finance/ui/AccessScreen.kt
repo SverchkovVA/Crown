@@ -53,6 +53,7 @@ internal fun AccessScreen(
     cancelInspect: () -> Unit,
     inspect: (CharArray) -> Unit,
     cancelImage: () -> Unit,
+    pairComputer: (() -> Unit)? = null,
 ) {
     if (state.imageBusy) {
         WorkspaceSurface {
@@ -85,12 +86,15 @@ internal fun AccessScreen(
             }
             Button(showCreate, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Новая книга") }
             TextButton(chooseBackup, enabled = !state.busy) { Text("Восстановить книгу из копии") }
+            pairComputer?.let { action ->
+                TextButton(action, enabled = !state.busy) { Text("Подключить компьютер") }
+            }
             TextButton(demo, enabled = !state.busy) { Text("Учебная книга") }
         }
         return
     }
     key(number) {
-        BookAccessForm(state, number, create, open, demo, chooseBackup) { chooseBook(null) }
+        BookAccessForm(state, number, create, open, demo, chooseBackup, pairComputer) { chooseBook(null) }
     }
 }
 
@@ -102,6 +106,7 @@ private fun BookAccessForm(
     open: (CharArray, Boolean) -> Unit,
     demo: () -> Unit,
     chooseBackup: () -> Unit,
+    pairComputer: (() -> Unit)?,
     listBooks: () -> Unit,
 ) {
     var title by remember { mutableStateOf("") }
@@ -164,6 +169,9 @@ private fun BookAccessForm(
             }
         }
         if (state.numbers.isEmpty()) {
+            pairComputer?.let { action ->
+                TextButton(action, enabled = !state.busy) { Text("Подключить компьютер") }
+            }
             TextButton(chooseBackup, enabled = !state.busy) { Text("Восстановить книгу из копии") }
             OutlinedButton(demo, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Учебная книга") }
         } else {

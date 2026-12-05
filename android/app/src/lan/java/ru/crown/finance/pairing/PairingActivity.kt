@@ -23,6 +23,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,15 +55,25 @@ private sealed interface PairScreen {
     data class Ready(val invite: PairingInvite) : PairScreen
     data object Connecting : PairScreen
     data class Verify(val code: String, val approved: Boolean = false) : PairScreen
-    data object Complete : PairScreen
+    data class Retry(
+        val computer: PairedComputer,
+        val address: String = computer.addressText(),
+        val searching: Boolean = true,
+        val edited: Boolean = false,
+    ) : PairScreen
+    data object Forgetting : PairScreen
+    data class Complete(val phone: String, val registered: Boolean) : PairScreen
     data class Failed(val message: String) : PairScreen
 }
 
 internal class PairingActivity : ComponentActivity() {
     private var screen by mutableStateOf<PairScreen>(PairScreen.Choose)
+    private val peers by lazy { TrustedComputers(applicationContext) }
+    private var computers by mutableStateOf<List<PairedComputer>>(emptyList())
     private var connection: PairingConnection? = null
     private var agreement: CompletableDeferred<Unit>? = null
     private var request: Job? = null
+    private var discovery: Job? = null
     private val photoPath get() = File(cacheDir, "pairing-camera/capture.jpg")
     private val photograph = registerForActivityResult(object : ActivityResultContracts.TakePicture() {
         override fun createIntent(context: Context, input: Uri): Intent =
@@ -87,12 +98,13 @@ internal class PairingActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
+        refreshComputers()
         setContent {
             CrownTheme {
                 Surface(Modifier.fillMaxSize()) {
                     PairingScreen(
-                        screen, ::finish, ::openCamera, ::openPictures, ::connect,
-                        ::confirm, ::reset,
+                        screen, computers, ::finish, ::openCamera, ::openPictures, ::connect,
+                        ::confirm, ::reset, ::openKnown, ::editAddress, ::checkConnection, ::forget,
                     )
                 }
             }
@@ -142,7 +154,7 @@ internal class PairingActivity : ComponentActivity() {
 
     private fun connect(invite: PairingInvite) {
         if (connection != null) return
-        val link = PairingConnection(invite)
+        val link = PairingConnection(invite.computer)
         val localAgreement = CompletableDeferred<Unit>()
         connection = link
         agreement = localAgreement
@@ -150,11 +162,12 @@ internal class PairingActivity : ComponentActivity() {
         request = lifecycleScope.launch {
             try {
                 withTimeout(120_000) {
-                    val code = withContext(Dispatchers.IO) { link.connect() }
+                    val code = withContext(Dispatchers.IO) { link.connect(invite.ticket) }
                     screen = PairScreen.Verify(code)
                     localAgreement.await()
-                    withContext(Dispatchers.IO) { link.approve() }
-                    screen = PairScreen.Complete
+                    val fingerprint = withContext(Dispatchers.IO) { link.approve(peers) }
+                    refreshComputers()
+                    screen = PairScreen.Complete(fingerprint, registered = true)
                 }
             } catch (_: TimeoutCancellationException) {
                 screen = PairScreen.Failed("Срок приглашения истёк. Покажите новый QR-код на компьютере.")
@@ -174,6 +187,91 @@ internal class PairingActivity : ComponentActivity() {
         }
     }
 
+    private fun refreshComputers() {
+        try {
+            computers = peers.computers()
+        } catch (_: IllegalArgumentException) {
+            screen = PairScreen.Failed("Список доверенных компьютеров повреждён.")
+        } catch (_: ClassCastException) {
+            screen = PairScreen.Failed("Список доверенных компьютеров повреждён.")
+        }
+    }
+
+    private fun openKnown(computer: PairedComputer) {
+        discovery?.cancel()
+        screen = PairScreen.Retry(computer)
+        discovery = lifecycleScope.launch {
+            val found = try {
+                withContext(Dispatchers.IO) { findComputer(computer) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            val active = screen as? PairScreen.Retry ?: return@launch
+            if (active.computer.pin == computer.pin) {
+                screen = active.copy(
+                    address = if (active.edited) active.address else found ?: active.address,
+                    searching = false,
+                )
+            }
+        }
+    }
+
+    private fun editAddress(value: String) {
+        val active = screen as? PairScreen.Retry ?: return
+        screen = active.copy(address = value.take(21), edited = true)
+    }
+
+    private fun checkConnection(computer: PairedComputer, address: String) {
+        if (connection != null) return
+        discovery?.cancel()
+        discovery = null
+        val target = try {
+            PairedComputer.parse("${address.trim()}:${computer.pin}")
+        } catch (_: IllegalArgumentException) {
+            screen = PairScreen.Failed("Введите адрес с портом, который Crown показывает на компьютере.")
+            return
+        }
+        val link = PairingConnection(target)
+        connection = link
+        screen = PairScreen.Connecting
+        request = lifecycleScope.launch {
+            try {
+                val fingerprint = withContext(Dispatchers.IO) { link.reconnect(peers) }
+                refreshComputers()
+                screen = PairScreen.Complete(fingerprint, registered = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                screen = PairScreen.Failed(
+                    "Связь не подтверждена. На компьютере выберите этот телефон и нажмите «Проверить связь»."
+                )
+            } finally {
+                link.close()
+                if (connection === link) connection = null
+            }
+        }
+    }
+
+    private fun forget(computer: PairedComputer) {
+        if (request?.isActive == true) return
+        discovery?.cancel()
+        discovery = null
+        screen = PairScreen.Forgetting
+        request = lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { peers.forget(computer) }
+                screen = PairScreen.Choose
+                refreshComputers()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                screen = PairScreen.Failed("Не удалось удалить доступ на телефоне.")
+            }
+        }
+    }
+
     private fun confirm() {
         val verify = screen as? PairScreen.Verify ?: return
         screen = verify.copy(approved = true)
@@ -183,6 +281,8 @@ internal class PairingActivity : ComponentActivity() {
     private fun reset() {
         connection?.close()
         request?.cancel()
+        discovery?.cancel()
+        discovery = null
         connection = null
         agreement = null
         request = null
@@ -190,7 +290,7 @@ internal class PairingActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        if (connection != null) reset()
+        if (connection != null || discovery?.isActive == true) reset()
         super.onStop()
     }
 
@@ -203,12 +303,17 @@ internal class PairingActivity : ComponentActivity() {
 @Composable
 private fun PairingScreen(
     state: PairScreen,
+    computers: List<PairedComputer>,
     back: () -> Unit,
     camera: () -> Unit,
     pictures: () -> Unit,
     connect: (PairingInvite) -> Unit,
     confirm: () -> Unit,
     reset: () -> Unit,
+    openKnown: (PairedComputer) -> Unit,
+    editAddress: (String) -> Unit,
+    checkConnection: (PairedComputer, String) -> Unit,
+    forget: (PairedComputer) -> Unit,
 ) {
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().imePadding()
@@ -219,16 +324,24 @@ private fun PairingScreen(
         WorkspaceTitle("Подключить компьютер")
         when (state) {
             PairScreen.Choose -> {
-                Text("В Crown на компьютере откройте «Настройки → Подключить телефон» и покажите QR-код.")
+                Text("В Crown на компьютере откройте «Подключить телефон» и покажите QR-код.")
                 Button(camera) { Text("Сфотографировать QR-код") }
                 OutlinedButton(pictures) { Text("Выбрать изображение") }
+                if (computers.isNotEmpty()) {
+                    Text("Доверенные компьютеры", style = MaterialTheme.typography.titleLarge)
+                    computers.forEach { computer ->
+                        OutlinedButton({ openKnown(computer) }) {
+                            Text("${computer.address} · ${computer.pin.take(8)}")
+                        }
+                    }
+                }
             }
             PairScreen.Reading -> {
                 Text("Читаем QR-код…")
                 LinearProgressIndicator()
             }
             is PairScreen.Ready -> {
-                Text("Адрес компьютера · ${state.invite.address.hostAddress}")
+                Text("Адрес компьютера · ${state.invite.computer.address}")
                 Text("Компьютер и телефон должны быть подключены к одной локальной сети.")
                 Button({ connect(state.invite) }) { Text("Подключиться") }
                 OutlinedButton(reset) { Text("Выбрать другой QR-код") }
@@ -252,9 +365,33 @@ private fun PairingScreen(
                 }
                 OutlinedButton(reset) { Text("Отменить") }
             }
-            PairScreen.Complete -> {
-                Text("Сопряжение подтверждено", style = MaterialTheme.typography.titleLarge)
-                Text("Проверочный сеанс завершён.")
+            is PairScreen.Retry -> {
+                Text("На компьютере выберите этот телефон и нажмите «Проверить связь».")
+                if (state.searching) {
+                    Text("Ищем компьютер в локальной сети…")
+                    LinearProgressIndicator()
+                }
+                OutlinedTextField(
+                    state.address, editAddress, label = { Text("Адрес компьютера") },
+                    singleLine = true,
+                )
+                Button(
+                    { checkConnection(state.computer, state.address) },
+                    enabled = state.address.isNotBlank(),
+                ) {
+                    Text("Проверить связь")
+                }
+                OutlinedButton({ forget(state.computer) }) { Text("Забыть устройство") }
+                TextButton(reset) { Text("Все компьютеры") }
+            }
+            PairScreen.Forgetting -> {
+                Text("Отзываем доступ на телефоне…")
+                LinearProgressIndicator()
+            }
+            is PairScreen.Complete -> {
+                val title = if (state.registered) "Компьютер сохранён" else "Связь подтверждена"
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                Text("На компьютере это устройство показано как «Телефон · ${state.phone.take(12)}».")
                 Button(back) { Text("Готово") }
             }
             is PairScreen.Failed -> {

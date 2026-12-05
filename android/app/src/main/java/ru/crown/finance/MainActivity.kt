@@ -824,6 +824,7 @@ class MainActivity : ComponentActivity() {
                         cancelInspect = { model.setInspectFile(null) },
                         inspect = model::inspectBackup,
                         cancelImage = model::cancelImageRecognition,
+                        pairComputer = ru.crown.finance.pairing.pairingAction(this@MainActivity),
                     )
                     is Workspace.Demo -> FinanceScreen(workspace.content, model::showDemo, "Учебная книга", { model.closeBook() })
                     is Workspace.Book -> {

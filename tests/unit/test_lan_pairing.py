@@ -5,18 +5,52 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from personal_finance.infrastructure.pairing import protocol, server
-from personal_finance.infrastructure.pairing.protocol import APPROVE, HELLO, RECEIVED, VERIFY
+from personal_finance.infrastructure.pairing.host_identity import HostIdentity
+from personal_finance.infrastructure.pairing.protocol import (
+    APPROVE,
+    CHALLENGE,
+    COMPLETE,
+    HELLO,
+    PROOF_CONTEXT,
+    RECEIVED,
+    RECONNECT,
+    VERIFY,
+)
 from personal_finance.infrastructure.pairing.server import PairingPhase, PairingServer
 
 
+class MemoryRegistry:
+    def __init__(self) -> None:
+        self.host = HostIdentity.create()
+        self.peers: set[str] = set()
+
+    def identity(self) -> HostIdentity:
+        return self.host
+
+    def list(self) -> tuple[str, ...]:
+        return tuple(self.peers)
+
+    def remember(self, peer: str) -> None:
+        self.peers.add(peer)
+
+
 @pytest.fixture
-def local_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[PairingServer]:
+def registry() -> MemoryRegistry:
+    return MemoryRegistry()
+
+
+@pytest.fixture
+def local_server(
+    monkeypatch: pytest.MonkeyPatch, registry: MemoryRegistry
+) -> Iterator[PairingServer]:
     # Подключение только внутри тестового процесса на loopback.
     monkeypatch.setattr(server, "is_private_lan", lambda addr: addr == "127.0.0.1")
     monkeypatch.setattr(protocol, "is_private_lan", lambda addr: addr == "127.0.0.1")
-    pairing = PairingServer("127.0.0.1", lifetime=5)
+    pairing = PairingServer("127.0.0.1", registry, lifetime=5)
     try:
         yield pairing
     finally:
@@ -53,13 +87,30 @@ def _claim(pairing: PairingServer, phone: ssl.SSLSocket) -> str:
     return code
 
 
-def test_private_addresses_and_versioned_qr() -> None:
+def _proof(
+    phone: ssl.SSLSocket, key: ec.EllipticCurvePrivateKey, *, accepted: bool = True
+) -> str:
+    with phone.makefile("rb") as stream:
+        packet = stream.read(33)
+    assert packet[:1] == CHALLENGE
+    encoded = key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    signature = key.sign(PROOF_CONTEXT + packet[1:], ec.ECDSA(hashes.SHA256()))
+    phone.sendall(bytes((len(encoded), len(signature))) + encoded + signature)
+    assert phone.recv(1) == (COMPLETE if accepted else b"")
+    if accepted:
+        phone.sendall(RECEIVED)
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def test_private_addresses_and_versioned_qr(registry: MemoryRegistry) -> None:
     for address in ("127.0.0.1", "0.0.0.0", "8.8.8.8", "169.254.1.1", "172.32.0.1", "localhost"):
         assert not protocol.is_private_lan(address)
         with pytest.raises(ValueError):
-            PairingServer(address)
+            PairingServer(address, registry)
     invitation = protocol.Invitation("192.168.56.17", 51234, "01" * 32, bytes([0xAB]) * 32)
-    assert invitation.qr_text() == f"CROWN-LAN-1:192.168.56.17:51234:{'01' * 32}:{'ab' * 32}"
+    assert invitation.qr_text() == f"CROWN-LAN-2:192.168.56.17:51234:{'01' * 32}:{'ab' * 32}"
     assert "ticket" not in repr(invitation)
 
 
@@ -72,8 +123,7 @@ def test_both_approvals_close_invitation(local_server: PairingServer) -> None:
             phone.recv(1)
         local_server.approve()
         phone.settimeout(2)
-        assert phone.recv(1) == APPROVE
-        phone.sendall(RECEIVED)
+        _proof(phone, ec.generate_private_key(ec.SECP256R1()))
     local_server.wait(2)
     assert local_server.status().phase is PairingPhase.CONNECTED
     with pytest.raises(OSError), _phone(local_server):
@@ -93,8 +143,7 @@ def test_unknown_ticket_is_rejected_without_using_invitation(local_server: Pairi
             phone.recv(1)
         phone.sendall(APPROVE)
         phone.settimeout(2)
-        assert phone.recv(1) == APPROVE
-        phone.sendall(RECEIVED)
+        _proof(phone, ec.generate_private_key(ec.SECP256R1()))
     local_server.wait(2)
     assert local_server.status().phase is PairingPhase.CONNECTED
 
@@ -115,10 +164,40 @@ def test_abandoned_claim_cannot_be_replaced(local_server: PairingServer) -> None
     assert local_server.status().phase is PairingPhase.INTERRUPTED
 
 
-def test_idle_invitation_expires(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_only_selected_saved_key_can_reconnect(
+    local_server: PairingServer, registry: MemoryRegistry
+) -> None:
+    key = ec.generate_private_key(ec.SECP256R1())
+    with _phone(local_server) as phone:
+        _claim(local_server, phone)
+        local_server.approve()
+        phone.sendall(APPROVE)
+        selected = _proof(phone, key)
+    local_server.wait(2)
+    assert registry.list() == (selected,)
+    connected = PairingServer("127.0.0.1", registry, known_peer=selected, lifetime=5)
+    try:
+        with _phone(connected) as phone:
+            phone.sendall(RECONNECT)
+            _proof(phone, ec.generate_private_key(ec.SECP256R1()), accepted=False)
+        with _phone(connected) as phone:
+            phone.sendall(RECONNECT)
+            _proof(phone, key)
+        connected.wait(2)
+        assert connected.status().phase is PairingPhase.CONNECTED
+    finally:
+        connected.close()
+    registry.peers.clear()
+    with pytest.raises(ValueError):
+        PairingServer("127.0.0.1", registry, known_peer=selected)
+
+
+def test_idle_invitation_expires(
+    monkeypatch: pytest.MonkeyPatch, registry: MemoryRegistry
+) -> None:
     monkeypatch.setattr(server, "is_private_lan", lambda _: True)
     monkeypatch.setattr(protocol, "is_private_lan", lambda _: True)
-    pairing = PairingServer("127.0.0.1", lifetime=0.1)
+    pairing = PairingServer("127.0.0.1", registry, lifetime=0.1)
     try:
         pairing.wait(2)
         assert pairing.status().phase is PairingPhase.EXPIRED

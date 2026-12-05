@@ -7,11 +7,15 @@ from ipaddress import IPv4Address, IPv4Network
 PRIVATE_NETWORKS = tuple(
     IPv4Network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
-INVITATION_PREFIX = "CROWN-LAN-1"
-HELLO = b"CROWN-LAN\x01"
+INVITATION_PREFIX = "CROWN-LAN-2"
+HELLO = b"CROWN-LAN\x02"
+RECONNECT = b"CROWN-LAN\x03"
 VERIFY = b"V"
 APPROVE = b"Y"
+CHALLENGE = b"P"
+COMPLETE = b"D"
 RECEIVED = b"A"
+PROOF_CONTEXT = b"CROWN-LAN-DEVICE\x02"
 _SECRET = re.compile(r"[0-9a-f]{64}")
 
 

@@ -12,18 +12,16 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 
-internal class PairingConnection(private val invitation: PairingInvite) : Closeable {
+internal class PairingConnection(private val computer: PairedComputer) : Closeable {
     private val raw = Socket()
     private lateinit var secure: SSLSocket
     private lateinit var read: DataInputStream
 
-    fun connect(): String {
+    private fun open() {
         val context = SSLContext.getInstance("TLS")
-        context.init(null, arrayOf(PinnedComputer(invitation.certificateSha256)), null)
-        raw.connect(InetSocketAddress(invitation.address, invitation.port), 5_000)
-        val socket = context.socketFactory.createSocket(
-            raw, invitation.address.hostAddress, invitation.port, true,
-        ) as SSLSocket
+        context.init(null, arrayOf(PinnedComputer(computer.certificateSha256())), null)
+        raw.connect(InetSocketAddress(computer.endpoint(), computer.port), 5_000)
+        val socket = context.socketFactory.createSocket(raw, computer.address, computer.port, true) as SSLSocket
         secure = socket
         secure.soTimeout = 5_000
         secure.enabledProtocols = secure.supportedProtocols.filter {
@@ -31,19 +29,45 @@ internal class PairingConnection(private val invitation: PairingInvite) : Closea
         }.toTypedArray()
         secure.startHandshake()
         read = DataInputStream(secure.inputStream)
+    }
+
+    fun connect(ticket: ByteArray): String {
+        open()
         val hello = "CROWN-LAN".toByteArray(Charsets.US_ASCII)
-        secure.outputStream.write(hello + 1.toByte() + invitation.ticket)
+        secure.outputStream.write(hello + 2.toByte() + ticket)
         if (read.read() != 'V'.code) throw IOException("Не получен код проверки")
         val digits = ByteArray(6).also(read::readFully).toString(Charsets.US_ASCII)
-        if (digits.length != 6 || !digits.all { it in '0'..'9' }) throw IOException("Неверный код проверки")
+        if (!digits.all { it in '0'..'9' }) throw IOException("Неверный код проверки")
         return digits
     }
 
-    fun approve() {
+    fun approve(store: TrustedComputers): String {
         secure.soTimeout = 120_000
         secure.outputStream.write('Y'.code)
-        if (read.read() != 'Y'.code) throw IOException("Компьютер не подтвердил сопряжение")
+        val fingerprint = authenticate(register = true)
+        store.remember(computer)
         secure.outputStream.write('A'.code)
+        return fingerprint
+    }
+
+    fun reconnect(store: TrustedComputers): String {
+        open()
+        val hello = "CROWN-LAN".toByteArray(Charsets.US_ASCII)
+        secure.outputStream.write(hello + 3.toByte())
+        val fingerprint = authenticate(register = false)
+        store.remember(computer)
+        secure.outputStream.write('A'.code)
+        return fingerprint
+    }
+
+    private fun authenticate(register: Boolean): String {
+        if (read.read() != 'P'.code) throw IOException("Компьютер не прислал запрос проверки")
+        secure.soTimeout = 5_000
+        val challenge = ByteArray(32).also(read::readFully)
+        val proof = signComputerChallenge(computer, challenge, register)
+        secure.outputStream.write(proof.frame)
+        if (read.read() != 'D'.code) throw IOException("Компьютер не подтвердил доступ")
+        return proof.fingerprint
     }
 
     override fun close() {

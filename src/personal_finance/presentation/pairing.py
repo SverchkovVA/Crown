@@ -5,14 +5,18 @@ from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtGui import QHideEvent, QPixmap
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from personal_finance.infrastructure.pairing.discovery import DiscoveryResponder
 from personal_finance.infrastructure.pairing.server import PairingPhase, PairingServer
+from personal_finance.infrastructure.pairing.trusted_devices import TrustedDevices
 from personal_finance.infrastructure.pairing.windows_addresses import private_windows_addresses
 
 
 class PairingPane(QWidget):
     def __init__(self) -> None:
         super().__init__()
+        self._registry = TrustedDevices()
         self._server: PairingServer | None = None
+        self._discovery: DiscoveryResponder | None = None
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._update_status)
         self.interface = QComboBox()
@@ -21,9 +25,15 @@ class PairingPane(QWidget):
         self.refresh_button.clicked.connect(self._refresh_interfaces)
         self.start_button = QPushButton("Показать QR-код")
         self.start_button.clicked.connect(self._start)
+        self.peer = QComboBox()
+        self.peer.setAccessibleName("Сохранённый телефон")
+        self.check_button = QPushButton("Проверить связь")
+        self.check_button.clicked.connect(self._check_peer)
+        self.forget_button = QPushButton("Забыть устройство")
+        self.forget_button.clicked.connect(self._forget_peer)
         self.approve_button = QPushButton("Коды совпадают")
         self.approve_button.clicked.connect(self._approve)
-        self.cancel_button = QPushButton("Отменить сопряжение")
+        self.cancel_button = QPushButton("Закрыть подключение")
         self.cancel_button.clicked.connect(self.reset)
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -38,8 +48,8 @@ class PairingPane(QWidget):
         font.setBold(True)
         self.code.setFont(font)
         intro = QLabel(
-            "Подключите телефон и компьютер к одной сети. В Crown на телефоне откройте "
-            "«Настройки → Подключить компьютер»."
+            "Подключите телефон и компьютер к одной сети. На телефоне нажмите "
+            "«Подключить компьютер» в списке книг или в настройках."
         )
         intro.setWordWrap(True)
         layout = QVBoxLayout(self)
@@ -48,6 +58,12 @@ class PairingPane(QWidget):
         interfaces.addWidget(self.interface, 1)
         interfaces.addWidget(self.refresh_button)
         layout.addLayout(interfaces)
+        layout.addWidget(QLabel("Доверенные телефоны"))
+        peers = QHBoxLayout()
+        peers.addWidget(self.peer, 1)
+        peers.addWidget(self.check_button)
+        peers.addWidget(self.forget_button)
+        layout.addLayout(peers)
         layout.addWidget(self.status)
         layout.addWidget(self.qr)
         layout.addWidget(self.code)
@@ -72,6 +88,7 @@ class PairingPane(QWidget):
             self.interface.setCurrentIndex(index)
         ready = self.interface.count() > 0
         self.start_button.setEnabled(ready)
+        self.check_button.setEnabled(ready and self.peer.count() > 0)
         self.status.setText(
             "Выберите сеть, к которой подключён телефон."
             if ready
@@ -80,26 +97,78 @@ class PairingPane(QWidget):
 
     @Slot()
     def _start(self) -> None:
+        self._open_connection(None)
+
+    @Slot()
+    def _check_peer(self) -> None:
+        selected = self.peer.currentData()
+        if isinstance(selected, str):
+            self._open_connection(selected)
+
+    @Slot()
+    def _forget_peer(self) -> None:
+        selected = self.peer.currentData()
+        if self._server is not None or not isinstance(selected, str):
+            return
+        try:
+            self._registry.forget(selected)
+        except (OSError, ValueError):
+            self.status.setText("Не удалось отозвать доступ на этом компьютере.")
+            return
+        self._refresh_devices()
+        self.status.setText("Доступ телефона отозван. Для подключения потребуется новый QR-код.")
+
+    def _refresh_devices(self) -> None:
+        selected = self.peer.currentData()
+        self.peer.clear()
+        try:
+            for peer in self._registry.list():
+                self.peer.addItem(f"Телефон · {peer[:12]}", peer)
+        except (OSError, ValueError):
+            self.status.setText("Не удалось прочитать список доверенных телефонов.")
+        index = self.peer.findData(selected)
+        if index >= 0:
+            self.peer.setCurrentIndex(index)
+        ready = self.peer.count() > 0
+        self.peer.setEnabled(ready)
+        self.check_button.setEnabled(ready and self.interface.count() > 0)
+        self.forget_button.setEnabled(ready)
+
+    def _open_connection(self, known_peer: str | None) -> None:
         address = self.interface.currentData()
         if self._server is not None or not isinstance(address, str):
             return
         try:
-            self._server = PairingServer(address)
-            image = io.BytesIO()
-            segno.make_qr(self._server.invitation.qr_text(), error="m").save(
-                image, kind="png", scale=5, border=4
-            )
-            pixmap = QPixmap()
-            if not pixmap.loadFromData(image.getvalue(), "PNG"):
-                raise ValueError
+            self._server = PairingServer(address, self._registry, known_peer=known_peer)
+            if known_peer is None:
+                image = io.BytesIO()
+                segno.make_qr(self._server.invitation.qr_text(), error="m").save(
+                    image, kind="png", scale=5, border=4
+                )
+                pixmap = QPixmap()
+                if not pixmap.loadFromData(image.getvalue(), "PNG"):
+                    raise ValueError
+                self.qr.setPixmap(pixmap)
+                self.qr.show()
         except (OSError, ValueError):
             self.reset()
-            self.status.setText("Не удалось открыть подключение. Проверьте выбранную сеть.")
+            self.status.setText(
+                "Не удалось открыть подключение. Проверьте сеть и список устройств."
+            )
             return
-        self.qr.setPixmap(pixmap)
-        self.qr.show()
+        if known_peer is not None:
+            try:
+                invitation = self._server.invitation
+                self._discovery = DiscoveryResponder(
+                    address, invitation.port, invitation.certificate_sha256
+                )
+            except OSError:
+                self._discovery = None
         self.cancel_button.show()
         self.start_button.hide()
+        self.check_button.setEnabled(False)
+        self.peer.setEnabled(False)
+        self.forget_button.setEnabled(False)
         self.interface.setEnabled(False)
         self.refresh_button.setEnabled(False)
         self._timer.start(250)
@@ -108,6 +177,9 @@ class PairingPane(QWidget):
     @Slot()
     def reset(self) -> None:
         self._timer.stop()
+        if self._discovery is not None:
+            self._discovery.close()
+            self._discovery = None
         if self._server is not None:
             self._server.close()
             self._server = None
@@ -121,6 +193,7 @@ class PairingPane(QWidget):
         self.interface.setEnabled(True)
         self.refresh_button.setEnabled(True)
         self.status.setText("Покажите новый QR-код, когда телефон будет готов.")
+        self._refresh_devices()
 
     @Slot()
     def _approve(self) -> None:
@@ -136,7 +209,15 @@ class PairingPane(QWidget):
         status = server.status()
         left = server.seconds_left()
         if status.phase is PairingPhase.WAITING:
-            self.status.setText(f"Наведите камеру телефона на QR-код. Осталось {left} с.")
+            hint = (
+                "Наведите камеру телефона на QR-код."
+                if server.known_peer is None
+                else "На выбранном телефоне нажмите «Проверить связь»."
+            )
+            if server.known_peer is not None:
+                invitation = server.invitation
+                hint += f" Адрес для ручного ввода · {invitation.address}:{invitation.port}."
+            self.status.setText(f"{hint} Осталось {left} с.")
         elif status.phase is PairingPhase.VERIFY:
             self.qr.clear()
             self.qr.hide()
@@ -154,10 +235,14 @@ class PairingPane(QWidget):
             self.reset()
             self.status.setText(
                 {
-                    PairingPhase.CONNECTED: "Сопряжение подтверждено. Проверочный сеанс завершён.",
-                    PairingPhase.EXPIRED: "Срок QR-кода истёк. Покажите новый код.",
-                    PairingPhase.CANCELLED: "Сопряжение отменено.",
-                    PairingPhase.INTERRUPTED: "Подключение прервано. Покажите новый QR-код.",
+                    PairingPhase.CONNECTED: (
+                        "Сопряжение подтверждено. Телефон сохранён."
+                        if server.known_peer is None
+                        else "Связь с доверенным телефоном подтверждена."
+                    ),
+                    PairingPhase.EXPIRED: "Срок ожидания истёк. Откройте подключение заново.",
+                    PairingPhase.CANCELLED: "Подключение закрыто.",
+                    PairingPhase.INTERRUPTED: "Подключение прервано. Попробуйте ещё раз.",
                 }[status.phase]
             )
 

@@ -1,5 +1,6 @@
-"""Одноразовый TLS-сеанс сопряжения, ограниченный временем показа QR."""
+"""Короткие TLS-сеансы для сопряжения и проверки доверенного телефона."""
 
+import hashlib
 import hmac
 import secrets
 import socket
@@ -7,20 +8,22 @@ import ssl
 import threading
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from typing import Protocol
 
-from cryptography import x509
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
 
+from personal_finance.infrastructure.pairing.host_identity import HostIdentity
 from personal_finance.infrastructure.pairing.protocol import (
     APPROVE,
+    CHALLENGE,
+    COMPLETE,
     HELLO,
+    PROOF_CONTEXT,
     RECEIVED,
+    RECONNECT,
     VERIFY,
     Invitation,
     is_private_lan,
@@ -43,37 +46,12 @@ class PairingStatus:
     local_approval: bool = False
 
 
-def _server_context() -> tuple[ssl.SSLContext, str]:
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Crown LAN")])
-    now = datetime.now(UTC)
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(now + timedelta(minutes=10))
-        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), False)
-        .sign(key, hashes.SHA256())
-    )
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    with TemporaryDirectory(prefix="crown-lan-") as directory:
-        bundle = Path(directory) / "identity.pem"
-        password = secrets.token_bytes(32)
-        bundle.write_bytes(
-            cert.public_bytes(serialization.Encoding.PEM)
-            + key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.PKCS8,
-                serialization.BestAvailableEncryption(password),
-            )
-        )
-        context.load_cert_chain(bundle, password=password)
-    return context, cert.fingerprint(hashes.SHA256()).hex()
+class PeerRegistry(Protocol):
+    def identity(self) -> HostIdentity: ...
+
+    def list(self) -> tuple[str, ...]: ...
+
+    def remember(self, peer: str) -> None: ...
 
 
 def _read_exact(channel: ssl.SSLSocket, length: int, deadline: float) -> bytes:
@@ -90,20 +68,56 @@ def _read_exact(channel: ssl.SSLSocket, length: int, deadline: float) -> bytes:
     return bytes(data)
 
 
+def _read_proof(channel: ssl.SSLSocket, deadline: float, challenge: bytes) -> str:
+    lengths = _read_exact(channel, 2, deadline)
+    key_size, signature_size = lengths
+    if not 1 <= key_size <= 160 or not 8 <= signature_size <= 80:
+        raise ValueError("Недопустимый размер подтверждения устройства")
+    encoded = _read_exact(channel, key_size, deadline)
+    signature = _read_exact(channel, signature_size, deadline)
+    public = serialization.load_der_public_key(encoded)
+    if not isinstance(public, ec.EllipticCurvePublicKey) or not isinstance(
+        public.curve, ec.SECP256R1
+    ):
+        raise ValueError("Недопустимый ключ телефона")
+    canonical = public.public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    if canonical != encoded:
+        raise ValueError("Неканонический ключ телефона")
+    public.verify(signature, PROOF_CONTEXT + challenge, ec.ECDSA(hashes.SHA256()))
+    return hashlib.sha256(canonical).hexdigest()
+
+
 class PairingServer:
-    def __init__(self, address: str, *, lifetime: float = 120) -> None:
+    def __init__(
+        self,
+        address: str,
+        registry: PeerRegistry,
+        *,
+        port: int = 0,
+        lifetime: float = 120,
+        known_peer: str | None = None,
+    ) -> None:
         if not is_private_lan(address) or not 0 < lifetime <= 120:
             raise ValueError("Недопустимый адрес или срок приглашения")
-        self._context, pin = _server_context()
+        if known_peer is not None and known_peer not in registry.list():
+            raise ValueError("Телефон больше не сохранён")
+        identity = registry.identity()
+        self._context = identity.server_context()
+        self._registry = registry
+        self.known_peer = known_peer
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
                 self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            self._listener.bind((address, 0))
+            self._listener.bind((address, port))
             self._listener.listen(2)
             self._listener.settimeout(0.25)
             port = self._listener.getsockname()[1]
-            self.invitation = Invitation(address, port, pin, secrets.token_bytes(32))
+            self.invitation = Invitation(
+                address, port, identity.fingerprint, secrets.token_bytes(32)
+            )
         except BaseException:
             self._listener.close()
             raise
@@ -185,6 +199,10 @@ class PairingServer:
             with channel:
                 channel.settimeout(max(0.001, deadline - time.monotonic()))
                 channel.do_handshake()
+                if self.known_peer is not None:
+                    if _read_exact(channel, len(RECONNECT), deadline) != RECONNECT:
+                        return False
+                    return self._finish_peer(channel, deadline)
                 expected = HELLO + self.invitation.ticket
                 if not hmac.compare_digest(_read_exact(channel, len(expected), deadline), expected):
                     return False
@@ -203,14 +221,9 @@ class PairingServer:
                         return True
                     if not self._status.local_approval or time.monotonic() >= self._deadline:
                         raise TimeoutError
-                channel.settimeout(min(2.0, max(0.001, self._deadline - time.monotonic())))
-                channel.sendall(APPROVE)
-                acknowledgement = min(self._deadline, time.monotonic() + 2)
-                if _read_exact(channel, 1, acknowledgement) != RECEIVED:
-                    raise ConnectionError
-                self._set_terminal(PairingPhase.CONNECTED)
-                return True
-        except OSError:
+                proof_deadline = min(self._deadline, time.monotonic() + 6)
+                return self._finish_peer(channel, proof_deadline)
+        except (OSError, ValueError, InvalidSignature, UnsupportedAlgorithm):
             if claimed:
                 phase = (
                     PairingPhase.EXPIRED
@@ -222,3 +235,27 @@ class PairingServer:
         finally:
             with self._lock:
                 self._active = None
+
+    def _finish_peer(self, channel: ssl.SSLSocket, deadline: float) -> bool:
+        challenge = secrets.token_bytes(32)
+        channel.settimeout(max(0.001, deadline - time.monotonic()))
+        channel.sendall(CHALLENGE + challenge)
+        fingerprint = _read_proof(channel, deadline, challenge)
+        with self._lock:
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            if self.known_peer is None:
+                if self._status.phase is not PairingPhase.VERIFY:
+                    return True
+                self._registry.remember(fingerprint)
+            elif (
+                fingerprint != self.known_peer
+                or self._status.phase is not PairingPhase.WAITING
+                or fingerprint not in self._registry.list()
+            ):
+                return False
+        channel.sendall(COMPLETE)
+        if _read_exact(channel, 1, deadline) != RECEIVED:
+            raise ConnectionError
+        self._set_terminal(PairingPhase.CONNECTED)
+        return True

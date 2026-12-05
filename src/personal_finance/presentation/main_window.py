@@ -424,6 +424,12 @@ class MainWindow(QMainWindow):
         ):
             action.setEnabled(False)
         self.root_stack.addWidget(self._workspace())
+        self._welcome_pairing_page = QWidget()
+        welcome_pairing = QVBoxLayout(self._welcome_pairing_page)
+        welcome_pairing.addWidget(button("← К книгам", lambda: self.root_stack.setCurrentIndex(0)))
+        self.welcome_pairing = PairingPane()
+        welcome_pairing.addWidget(self.welcome_pairing, 1)
+        self.root_stack.addWidget(self._welcome_pairing_page)
         self._themes.apply()
         self.menuBar().hide()
 
@@ -1792,6 +1798,12 @@ class MainWindow(QMainWindow):
             button(
                 "Восстановить из резервной копии",
                 lambda: self.restore_book(panel=self._welcome_forms),
+            )
+        )
+        backup_actions.addWidget(
+            button(
+                "Подключить телефон",
+                lambda: self.root_stack.setCurrentWidget(self._welcome_pairing_page),
             )
         )
         backup_actions.addStretch()
@@ -3677,6 +3689,7 @@ class MainWindow(QMainWindow):
         present_form(dialog, panel, completed)
 
     def lock_book(self) -> None:
+        self.welcome_pairing.reset()
         self.pairing_pane.reset()
         self._idle_lock_timer.stop()
         self._calendar_reminders.clear()
