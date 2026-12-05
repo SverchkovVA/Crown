@@ -91,6 +91,7 @@ internal sealed interface Workspace {
         val statement: StatementDocument? = null,
         val image: ImageRead? = null,
         val paymentAlerts: Boolean = false,
+        val transferPreflight: String? = null,
     ) : Workspace
 }
 
@@ -735,6 +736,26 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
     fun reconcile(preview: ReconciliationPreview, actualMinor: Long, saved: () -> Unit) =
         change(saved) { update(YearMonth.from(preview.date), activeCurrency) { reconcile(preview, actualMinor) } }
 
+    fun inspectTransfer() {
+        val current = mutableState.value as? Workspace.Book ?: return
+        val book = session ?: return
+        if (current.busy || current.recoveryCode != null) return
+        mutableState.value = current.copy(busy = true, error = null, transferPreflight = null)
+        lockRequested = false
+        viewModelScope.launch {
+            try {
+                val report = book.transferPreflight()
+                mutableState.value = current.copy(transferPreflight = report)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                mutableState.value = current.copy(error = "Не удалось прочитать состав книги.")
+            } finally {
+                if (lockRequested) closeBook(background = true)
+            }
+        }
+    }
+
     private fun change(saved: () -> Unit = {}, action: suspend BookSession.() -> LedgerSnapshot) {
         val current = mutableState.value as? Workspace.Book ?: return
         val book = session ?: return
@@ -753,7 +774,7 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
                 val updated = if (updateAlerts) withContext(Dispatchers.IO) {
                     runCatching { alerts.update(current.number, paymentReminderDays(snapshot, LocalDate.now())) }.isSuccess
                 } else true
-                mutableState.value = current.copy(snapshot = snapshot, error = null)
+                mutableState.value = current.copy(snapshot = snapshot, error = null, transferPreflight = null)
                 saved()
                 if (!updated) fileManagerError("Книга сохранена. Не удалось обновить напоминания.")
             } catch (error: CancellationException) {
@@ -832,6 +853,7 @@ class MainActivity : ComponentActivity() {
                         if (code != null) {
                             RecoveryScreen(code, model::acknowledgeRecovery)
                         } else {
+                            val pairComputer = ru.crown.finance.pairing.pairingAction(this@MainActivity)
                             val commands = BookCommands(
                                     workspace.busy, workspace.error, model::clearError, model::changeMonth,
                                     model::addAccount, model::addOperation, model::reviseOperation,
@@ -848,7 +870,9 @@ class MainActivity : ComponentActivity() {
                                     saveBonusProgram = model::saveBonusProgram, saveBonusEntry = model::saveBonusEntry, changePassword = model::changePassword, saveDeposit = model::saveDeposit, savePlan = model::savePlan, saveCatalog = model::saveCatalog, saveCalendarMatch = model::saveCalendarMatch,
                                     paymentAlerts = workspace.paymentAlerts,
                                     setPaymentAlerts = ::requestPaymentAlerts,
-                                    pairComputer = ru.crown.finance.pairing.pairingAction(this@MainActivity),
+                                    pairComputer = pairComputer,
+                                    inspectTransfer = (model::inspectTransfer).takeIf { pairComputer != null },
+                                    transferPreflight = workspace.transferPreflight,
                                     selectCurrency = model::selectCurrency,
                                     chooseImage = (::openImage).takeIf { imageRecognitionAvailable() && workspace.snapshot.currency == MoneyCurrency.RUB },
                                     saveInvestment = model::saveInvestment,

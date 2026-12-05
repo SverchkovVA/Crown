@@ -145,6 +145,7 @@ from personal_finance.infrastructure.ocr.images import load_clipboard_image
 from personal_finance.infrastructure.ocr_preferences import LocalOcrPreferences
 from personal_finance.infrastructure.payment_reminder_preferences import PaymentReminderPreferences
 from personal_finance.infrastructure.recent_books import LocalRecentBooks
+from personal_finance.application.sync_preflight import describe_book_transfer
 from personal_finance.presentation.account_position import (
     AccountPositionDialog,
     AccountPositionOptions,
@@ -1941,12 +1942,27 @@ class MainWindow(QMainWindow):
         appearance_layout.addRow(label("Выбор сохраняется на этом ПК и не меняет книгу.", "muted"))
         self.settings_tabs.addTab(appearance, "Оформление")
         self.pairing_pane = PairingPane()
+        self.pairing_pane.add_book_review(self._inspect_book_transfer)
         self.settings_tabs.addTab(self.pairing_pane, "Подключить телефон")
         layout.addWidget(self.settings_tabs, 1)
         self.close_book_button = button("Закрыть книгу", self.lock_book)
         self.close_book_button.setObjectName("closeBook")
         layout.addWidget(self.close_book_button)
         return page
+
+    @Slot()
+    def _inspect_book_transfer(self) -> None:
+        session = self.session
+        if session is None:
+            return
+
+        def show(result: str) -> None:
+            if self.session is session:
+                self.pairing_pane.set_book_review(result)
+
+        self._job(
+            lambda: describe_book_transfer(session), show, "Проверка состава открытой книги…"
+        )
 
     def _workspace(self) -> QWidget:
         page = QWidget()
@@ -3691,6 +3707,7 @@ class MainWindow(QMainWindow):
     def lock_book(self) -> None:
         self.welcome_pairing.reset()
         self.pairing_pane.reset()
+        self.pairing_pane.set_book_review("")
         self._idle_lock_timer.stop()
         self._calendar_reminders.clear()
         self._clear_action_panels()

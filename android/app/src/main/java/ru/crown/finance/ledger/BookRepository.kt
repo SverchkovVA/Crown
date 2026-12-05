@@ -274,6 +274,10 @@ internal class BookSession(
         )
     }
 
+    suspend fun transferPreflight(): String = db.withTransaction {
+        describeTransfer(db.openHelper.readableDatabase)
+    }
+
     suspend fun backup(password: CharArray): ByteArray = withContext(Dispatchers.IO) {
         val ledger = db.withTransaction {
             BackupLedger(

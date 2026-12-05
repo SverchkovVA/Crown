@@ -1,4 +1,5 @@
 import io
+from collections.abc import Callable
 
 import segno
 from PySide6.QtCore import Qt, QTimer, Slot
@@ -73,9 +74,24 @@ class PairingPane(QWidget):
         actions.addWidget(self.cancel_button)
         actions.addStretch()
         layout.addLayout(actions)
+        self._book_layout = QVBoxLayout()
+        self._book_review = QLabel()
+        self._book_review.setWordWrap(True)
+        self._book_review.hide()
+        layout.addLayout(self._book_layout)
         layout.addStretch()
         self.reset()
         self._refresh_interfaces()
+
+    def add_book_review(self, action: Callable[[], None]) -> None:
+        button = QPushButton("Проверить состав книги")
+        button.clicked.connect(action)
+        self._book_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self._book_layout.addWidget(self._book_review)
+
+    def set_book_review(self, message: str) -> None:
+        self._book_review.setText(message)
+        self._book_review.setVisible(bool(message))
 
     @Slot()
     def _refresh_interfaces(self) -> None:
@@ -247,5 +263,6 @@ class PairingPane(QWidget):
             )
 
     def hideEvent(self, event: QHideEvent) -> None:
+        self.set_book_review("")
         self.reset()
         super().hideEvent(event)
