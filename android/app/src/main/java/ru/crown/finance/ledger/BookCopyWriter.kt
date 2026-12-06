@@ -7,14 +7,15 @@ import java.util.UUID
 
 private val supportedKinds = setOf(AccountKind.DebitCard, AccountKind.Saving, AccountKind.Cash, AccountKind.Brokerage)
 
-internal fun encodeBookForWindows(bookId: String, data: BackupLedger, origins: SyncOrigins = SyncOrigins(bookId)): ByteArray {
+internal fun encodeBookForWindows(
+    bookId: String, data: BackupLedger, origins: SyncOrigins, versions: List<CopyOperationVersion>,
+): ByteArray {
     data.validate()
     require(data.accounts.all { it.kind in supportedKinds && (it.kind != AccountKind.Cash || it.bankId == null) }) {
         "В книге есть вид счёта, который Windows пока не поддерживает."
     }
     require(data.catalogEvents.all { it.created }) { "Перенос истории справочников пока недоступен." }
 
-    val versions = buildSourceHistory(bookId, data, origins)
     val currencies = data.accounts.associate { it.id to it.currency }
     val buffer = BookCopyBuffer()
     try {

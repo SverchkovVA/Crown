@@ -86,7 +86,8 @@ internal fun SupportSQLiteDatabase.prepareSyncOrigins(family: String) {
 internal fun SupportSQLiteDatabase.saveCatalogOrigins(entries: List<CopyCatalogVersion>) {
     for (entry in entries) {
         execSQL(
-            "INSERT OR IGNORE INTO lan_catalog_origin (source_version, entity_type, entity_id) VALUES (?, ?, ?)",
+            """INSERT INTO lan_catalog_origin (source_version, entity_type, entity_id) VALUES (?,?,?)
+                ON CONFLICT(entity_type,entity_id) DO NOTHING""",
             arrayOf(entry.version, entry.type.wire, entry.entity),
         )
     }
@@ -99,9 +100,9 @@ internal fun SupportSQLiteDatabase.saveOperationOrigins(entries: List<CopyOperat
         val ordinal = ordinals.getOrDefault(id, 0)
         ordinals[id] = ordinal + 1
         execSQL(
-            """INSERT OR IGNORE INTO lan_operation_origin
+            """INSERT INTO lan_operation_origin
                 (source_version, source_parent, refund_version, recorded_at, entity_id, ordinal)
-                VALUES (?, ?, ?, ?, ?, ?)""",
+                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(entity_id,ordinal) DO NOTHING""",
             arrayOf<Any?>(entry.version, entry.parent, entry.refundVersion, entry.recordedAt?.toString().orEmpty(), id, ordinal),
         )
     }
@@ -244,15 +245,13 @@ internal fun mergeVersions(
     return SyncProjection(accepted, versions, duplicate, waiting)
 }
 
-private fun CopyOperationVersion.contentHash(): String =
-    hash(listOf(value.fingerprint(), parent.orEmpty(), refundVersion.orEmpty(), cancelled.toString()).joinToString("/").toByteArray())
+internal fun CopyOperationVersion.contentHash(): String =
+    syncHash(listOf(value.fingerprint(), parent.orEmpty(), refundVersion.orEmpty(), cancelled.toString()).joinToString("/").toByteArray())
 
-private fun hash(bytes: ByteArray): String =
+internal fun syncHash(bytes: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-internal fun SupportSQLiteDatabase.storeSyncInbox(
-    packet: ByteArray, incoming: List<CopyOperationVersion>, outcome: SyncProjection,
-): SyncOutcome {
+internal fun SupportSQLiteDatabase.prepareSyncInbox() {
     execSQL("CREATE TABLE IF NOT EXISTS lan_sync_packets (digest TEXT PRIMARY KEY NOT NULL,payload BLOB NOT NULL)")
     execSQL(
         """CREATE TABLE IF NOT EXISTS lan_sync_pending (
@@ -260,8 +259,14 @@ internal fun SupportSQLiteDatabase.storeSyncInbox(
             packet TEXT NOT NULL REFERENCES lan_sync_packets(digest), reason TEXT NOT NULL
         )""",
     )
+}
+
+internal fun SupportSQLiteDatabase.storeSyncInbox(
+    packet: ByteArray, incoming: List<CopyOperationVersion>, outcome: SyncProjection,
+): SyncOutcome {
+    prepareSyncInbox()
     val waiting = outcome.waiting.associate { (entry, reason) -> entry.version to reason }
-    val digest = hash(packet)
+    val digest = syncHash(packet)
     if (waiting.isNotEmpty()) execSQL("INSERT OR IGNORE INTO lan_sync_packets VALUES (?,?)", arrayOf(digest, packet))
     for (entry in incoming) {
         val content = entry.contentHash()

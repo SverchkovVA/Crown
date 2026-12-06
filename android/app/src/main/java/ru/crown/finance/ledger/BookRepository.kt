@@ -10,6 +10,7 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.withTransaction
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +85,11 @@ internal class BookRepository(
     ): Pair<BookSession, String> {
         check(!exists)
         val backup = inspectBackup(backupPassword, read)
-        return create(backup.title, newPassword, backup)
+        try {
+            return create(backup.title, newPassword, backup)
+        } finally {
+            backup.sync?.clear()
+        }
     }
 
     suspend fun receiveCopy(copy: BookCopy, password: CharArray): Pair<BookSession, String> =
@@ -127,7 +132,10 @@ internal class BookRepository(
         try {
             database.withTransaction {
                 database.identity().insert(BookRow(prepared.id, title))
-                if (backup != null) restoreLedger(database, backup)
+                if (backup != null) {
+                    restoreLedger(database, backup)
+                    backup.sync?.restore(database.openHelper.writableDatabase)
+                }
                 if (copy != null) {
                     val storage = database.openHelper.writableDatabase
                     copy.saveSourceVersions(storage)
@@ -301,22 +309,50 @@ internal class BookSession(
         )
 
     suspend fun backup(password: CharArray): ByteArray = withContext(Dispatchers.IO) {
-        PortableBackup.seal(db.withTransaction { backupLedger() }, password)
+        val ledger = db.withTransaction {
+            backupLedger().copy(sync = db.openHelper.readableDatabase.syncBackup(identity.id))
+        }
+        try {
+            PortableBackup.seal(ledger, password)
+        } finally {
+            ledger.sync?.clear()
+        }
     }
 
     suspend fun copyForWindows(): ByteArray = withContext(Dispatchers.IO) {
         db.withTransaction {
-            val store = db.openHelper.readableDatabase
+            val store = db.openHelper.writableDatabase
             val sections = unsupportedTransferSections(store)
             require(sections.isEmpty()) { "Перенос пока не поддерживает: " + sections.sorted().joinToString() + "." }
-            encodeBookForWindows(identity.id, backupLedger(), store.syncOrigins(identity.id))
+            portableSnapshot(store, backupLedger()).payload
         }
     }
 
     suspend fun syncSnapshot(): BookSyncSnapshot = withContext(Dispatchers.IO) {
         db.withTransaction {
-            val origins = db.openHelper.readableDatabase.syncOrigins(identity.id)
-            BookSyncSnapshot(origins.family, encodeBookForWindows(identity.id, backupLedger(), origins))
+            portableSnapshot(db.openHelper.writableDatabase, backupLedger())
+        }
+    }
+
+    private fun portableSnapshot(store: SupportSQLiteDatabase, ledger: BackupLedger): BookSyncSnapshot {
+        val origins = store.syncOrigins(identity.id)
+        val versions = buildSourceHistory(identity.id, ledger, origins)
+        val data = encodeBookForWindows(identity.id, ledger, origins, versions)
+        try {
+            val catalog = buildList {
+                ledger.banks.forEach { add(CatalogKey(CatalogType.Bank, it.id)) }
+                ledger.accounts.forEach { add(CatalogKey(CatalogType.Account, it.id)) }
+                ledger.categories.forEach { add(CatalogKey(CatalogType.Category, it.id)) }
+            }.map { key ->
+                CopyCatalogVersion(key.type, key.id, catalogVersion(identity.id, key.type, key.id, origins))
+            }
+            store.prepareSyncOrigins(origins.family)
+            store.saveCatalogOrigins(catalog)
+            store.saveOperationOrigins(versions)
+            return BookSyncSnapshot(origins.family, data)
+        } catch (problem: Throwable) {
+            data.fill(0)
+            throw problem
         }
     }
 
