@@ -3,8 +3,8 @@
 ## Windows и физический Android
 
 1. Запустите `PersonalFinance.exe` из полного каталога
-   `artifacts/stage11-windows-dev142/windows-app/PersonalFinance`.
-   На Samsung установите `artifacts/stage11-final-dev40/Crown-Android-0.1.0-dev40-lan.apk`.
+   `artifacts/stage11-final-dev41/windows-app/PersonalFinance`.
+   На Samsung установите `artifacts/stage11-final-dev41/Crown-Android-0.1.0-dev41-lan.apk`.
    LAN устанавливается отдельным приложением.
 2. Подключите оба устройства к одной локальной сети. В Windows откройте
    «Подключить телефон» и покажите QR. На телефоне отсканируйте его камерой.
