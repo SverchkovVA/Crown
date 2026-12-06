@@ -8,6 +8,7 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.util.UUID
 
 internal class TrustedComputers(context: Context) {
     private val settings = context.getSharedPreferences("trusted-lan-computers", Context.MODE_PRIVATE)
@@ -15,20 +16,42 @@ internal class TrustedComputers(context: Context) {
     fun computers(): List<PairedComputer> = settings.getStringSet("peers", emptySet()).orEmpty()
         .map(PairedComputer::parse).sortedBy(PairedComputer::address)
 
-    fun remember(computer: PairedComputer) {
+    fun remember(computer: PairedComputer) = synchronized(monitor) {
         val updated = computers().filterNot { it.pin == computer.pin } + computer
         require(updated.size <= 32)
         save(updated)
     }
 
-    fun forget(computer: PairedComputer) {
+    fun forget(computer: PairedComputer) = synchronized(monitor) {
         val store = deviceStore()
         store.deleteEntry(alias(computer))
-        save(computers().filterNot { it.pin == computer.pin })
+        val kept = grants().filterNot { it.startsWith("${computer.pin}:") }.toSet()
+        save(computers().filterNot { it.pin == computer.pin }, kept)
     }
 
-    private fun save(computers: List<PairedComputer>) {
-        check(settings.edit().putStringSet("peers", computers.map(PairedComputer::storedText).toSet()).commit())
+    fun permissions(bookId: String): Map<PairedComputer, Boolean> = synchronized(monitor) {
+        val current = grants()
+        computers().associateWith { grantKey(it, bookId) in current }
+    }
+
+    fun setBookAccess(computer: PairedComputer, bookId: String, allowed: Boolean) = synchronized(monitor) {
+        require(computers().any { it.pin == computer.pin })
+        val key = grantKey(computer, bookId)
+        val before = grants()
+        val updated = if (allowed) before + key else before - key
+        if (updated != before) check(settings.edit().putStringSet("grants", updated).commit())
+    }
+
+    private fun grants() = settings.getStringSet("grants", emptySet()).orEmpty()
+
+    private fun save(computers: List<PairedComputer>, grants: Set<String>? = null) {
+        val editor = settings.edit().putStringSet("peers", computers.map(PairedComputer::storedText).toSet())
+        if (grants != null) editor.putStringSet("grants", grants)
+        check(editor.commit())
+    }
+
+    private companion object {
+        val monitor = Any()
     }
 }
 
@@ -63,6 +86,17 @@ internal fun signComputerChallenge(computer: PairedComputer, challenge: ByteArra
         byteArrayOf(publicKey.size.toByte(), signature.size.toByte()) + publicKey + signature,
         fingerprint,
     )
+}
+
+private fun grantKey(computer: PairedComputer, bookId: String): String {
+    val parsed = UUID.fromString(bookId)
+    require(parsed.toString() == bookId)
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update("CROWN-LAN-BOOK".toByteArray(Charsets.US_ASCII))
+    digest.update(1.toByte())
+    digest.update(computer.certificateSha256())
+    val hex = digest.digest(bookId.toByteArray(Charsets.US_ASCII)).joinToString("") { "%02x".format(it) }
+    return "${computer.pin}:$hex"
 }
 
 private fun deviceStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

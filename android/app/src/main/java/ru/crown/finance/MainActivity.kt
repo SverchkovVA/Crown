@@ -92,6 +92,7 @@ internal sealed interface Workspace {
         val image: ImageRead? = null,
         val paymentAlerts: Boolean = false,
         val transferPreflight: String? = null,
+        val pairingBookId: String? = null,
     ) : Workspace
 }
 
@@ -223,6 +224,7 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
                     mutableState.value = Workspace.Book(
                         number, book.identity.name, snapshot, recoveryCode, statement = statement?.document, image = image?.value,
                         paymentAlerts = reminders.getOrDefault(false),
+                        pairingBookId = book.identity.id,
                         error = "Не удалось обновить напоминания о платежах".takeIf { reminders.isFailure },
                     )
                     if (statement != null) pendingStatement = null
@@ -873,6 +875,7 @@ class MainActivity : ComponentActivity() {
                                     pairComputer = pairComputer,
                                     inspectTransfer = (model::inspectTransfer).takeIf { pairComputer != null },
                                     transferPreflight = workspace.transferPreflight,
+                                    pairingBookId = workspace.pairingBookId.takeIf { pairComputer != null },
                                     selectCurrency = model::selectCurrency,
                                     chooseImage = (::openImage).takeIf { imageRecognitionAvailable() && workspace.snapshot.currency == MoneyCurrency.RUB },
                                     saveInvestment = model::saveInvestment,
