@@ -150,6 +150,11 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    fun refreshBookLocations() {
+        val current = mutableState.value as? Workspace.Access ?: return
+        if (!current.busy) mutableState.value = current.copy(numbers = locations.numbers())
+    }
+
     fun chooseBook(number: Int?) {
         val current = mutableState.value as? Workspace.Access ?: return
         if (current.busy || (number != null && number !in current.numbers)) return
@@ -847,7 +852,7 @@ class MainActivity : ComponentActivity() {
                         cancelInspect = { model.setInspectFile(null) },
                         inspect = model::inspectBackup,
                         cancelImage = model::cancelImageRecognition,
-                        pairComputer = ru.crown.finance.pairing.pairingAction(this@MainActivity),
+                        pairComputer = ru.crown.finance.pairing.pairingAction(this@MainActivity, allowCopy = true),
                     )
                     is Workspace.Demo -> FinanceScreen(workspace.content, model::showDemo, "Учебная книга", { model.closeBook() })
                     is Workspace.Book -> {
@@ -966,6 +971,11 @@ class MainActivity : ComponentActivity() {
         .addCategory(Intent.CATEGORY_OPENABLE)
         .setType("application/octet-stream")
         .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+
+    override fun onResume() {
+        super.onResume()
+        model.refreshBookLocations()
+    }
 
     override fun onStop() {
         super.onStop()

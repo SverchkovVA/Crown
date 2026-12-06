@@ -1,0 +1,214 @@
+"""Первый перенос открытой книги Windows в переносимое представление."""
+
+from collections import defaultdict, deque
+from struct import pack
+from uuid import UUID
+
+from sqlalchemy import Connection, text
+
+from personal_finance.application.sync_preflight import inspect_book_transfer
+from personal_finance.application.vault import VaultSession
+from personal_finance.domain.errors import ValidationError
+from personal_finance.domain.ledger import Operation, OperationKind
+
+SIGNATURE = b"CROWN-LAN-BOOK\x01"
+MAX_BYTES = 8 * 1024 * 1024
+MAX_ROWS = 100_000
+_CURRENCIES = frozenset({"RUB", "USD", "EUR", "CNY"})
+_ANDROID_ACCOUNT_KINDS = {
+    "debit": "debit_card",
+    "savings": "saving",
+    "cash": "cash",
+    "investment": "brokerage",
+}
+
+
+class _BookWriter:
+    def __init__(self) -> None:
+        self.data = bytearray(SIGNATURE)
+
+    def write(self, data: bytes) -> None:
+        if len(self.data) + len(data) > MAX_BYTES:
+            raise ValidationError("Книга превышает размер одного переноса.")
+        self.data.extend(data)
+
+    def count(self, count: int, maximum: int = MAX_ROWS) -> None:
+        if not 0 <= count <= maximum:
+            raise ValidationError("Книга превышает число записей одного переноса.")
+        self.write(pack(">I", count))
+
+    def string(self, value: str, maximum: int) -> None:
+        encoded = value.encode("utf-8", errors="strict")
+        if len(value.encode("utf-16-le")) // 2 > maximum:
+            raise ValidationError("Текстовое поле слишком длинное для Android.")
+        self.count(len(encoded), maximum * 4)
+        self.write(encoded)
+
+    def identifier(self, value: str | None) -> None:
+        if value is None:
+            self.write(bytes(16))
+            return
+        identifier = UUID(value)
+        if str(identifier) != value or not identifier.int:
+            raise ValidationError("Идентификатор записи несовместим с переносом.")
+        self.write(identifier.bytes)
+
+    def integer(self, value: int) -> None:
+        self.write(pack(">q", value))
+
+
+def snapshot_for_android(session: VaultSession) -> bytearray:
+    """Снимок в памяти. Вызывающая сторона обязана очистить буфер по завершении."""
+    with session.mutex:
+        session.ensure_open()
+        if session.ledger is None:
+            raise ValidationError("В открытой книге нет финансового журнала для переноса.")
+        with session.engine.connect() as connection:
+            inspection = inspect_book_transfer(connection)
+            if inspection is None:
+                raise ValidationError("В открытой книге нет финансового журнала для переноса.")
+            _, version_count, sections = inspection
+            if sections:
+                raise ValidationError("Перенос пока не поддерживает: " + ", ".join(sorted(sections)))
+            session.check_integrity()
+            writer = _BookWriter()
+            try:
+                writer.identifier(session.book_id)
+                writer.string(session.name, 100)
+                _write_catalog(writer, connection, session.book_id)
+                writer.count(version_count)
+                _write_log(writer, session, connection)
+                return writer.data
+            except BaseException:
+                writer.data[:] = bytes(len(writer.data))
+                raise
+
+
+def _write_catalog(writer: _BookWriter, connection: Connection, book_id: str) -> None:
+    for entity, table, columns in (
+        ("institution", "institution_revisions", "p.name"),
+        ("account", "account_revisions", "p.name,p.kind,p.institution_id,p.currency"),
+        ("category", "category_revisions", "p.name,p.kind,p.parent_id"),
+    ):
+        rows = connection.execute(
+            text(f"""SELECT e.id,r.id AS revision_id,r.is_deleted,
+                e.accepted_revision_id,{columns}
+                FROM entities e JOIN entity_revisions r ON r.entity_id=e.id
+                JOIN {table} p ON p.revision_id=r.id
+                WHERE e.book_id=:book AND e.kind=:kind ORDER BY e.id"""),
+            {"book": book_id, "kind": entity},
+        ).mappings()
+        catalog = rows.fetchmany(MAX_ROWS + 1)
+        writer.count(len(catalog))
+        bank_names: set[str] = set()
+        for row in catalog:
+            if row["is_deleted"] or row["revision_id"] != row["accepted_revision_id"]:
+                raise ValidationError("Перенос пока не поддерживает историю справочников.")
+            writer.identifier(row["id"])
+            writer.identifier(row["revision_id"])
+            name = row["name"]
+            if not name.strip() or name.strip() != name:
+                raise ValidationError("В справочнике есть несовместимое название.")
+            if entity == "institution":
+                normalized = name.casefold()
+                if normalized in bank_names:
+                    raise ValidationError("В книге несколько банков с одинаковым названием.")
+                bank_names.add(normalized)
+            writer.string(name, 80 if entity == "category" else 100)
+            if entity == "account":
+                writer.string(_ANDROID_ACCOUNT_KINDS[row["kind"]], 16)
+                writer.identifier(row["institution_id"])
+                if row["currency"] not in _CURRENCIES:
+                    raise ValidationError("В книге есть валюта, которую Android не поддерживает.")
+                writer.string(row["currency"], 3)
+            elif entity == "category":
+                writer.string(row["kind"], 7)
+                writer.identifier(row["parent_id"])
+
+
+def _write_log(writer: _BookWriter, session: VaultSession, connection: Connection) -> None:
+    stamps = {
+        row.id: row.created_at
+        for row in connection.execute(
+            text("""SELECT r.id,r.created_at FROM entity_revisions r JOIN entities e
+                ON e.id=r.entity_id WHERE e.book_id=:book AND e.kind='operation'"""),
+            {"book": session.book_id},
+        )
+    }
+    by_id: dict[str, tuple[Operation, str | None]] = {}
+    operation_ids = connection.execute(
+        text("SELECT id FROM entities WHERE book_id=:book AND kind='operation' ORDER BY id"),
+        {"book": session.book_id},
+    ).scalars()
+    for operation_id in operation_ids:
+        parent = None
+        for operation in session.read_operation_history(connection, operation_id):
+            by_id[operation.revision_id] = (operation, parent)
+            parent = operation.revision_id
+    if by_id.keys() != stamps.keys():
+        raise ValidationError("Не удалось получить полную историю операций.")
+
+    remaining: dict[str, int] = {}
+    followers: dict[str, list[str]] = defaultdict(list)
+    ready = deque()
+    for identifier, (operation, parent) in by_id.items():
+        required = {value for value in (parent, operation.draft.refund_of_revision_id) if value}
+        if not required <= by_id.keys():
+            raise ValidationError("В истории отсутствует версия, на которую ссылается операция.")
+        remaining[identifier] = len(required)
+        if not required:
+            ready.append(identifier)
+        for dependency in required:
+            followers[dependency].append(identifier)
+
+    emitted = 0
+    while ready:
+        identifier = ready.popleft()
+        operation, parent = by_id[identifier]
+        previous = by_id[parent][0] if parent else None
+        _write_version(writer, operation, previous, stamps[identifier])
+        emitted += 1
+        for follower in followers[identifier]:
+            remaining[follower] -= 1
+            if not remaining[follower]:
+                ready.append(follower)
+    if emitted != len(by_id):
+        raise ValidationError("В журнале обнаружены циклические ссылки между версиями.")
+
+
+def _write_version(
+    writer: _BookWriter, item: Operation, previous: Operation | None, recorded_at: str
+) -> None:
+    draft = item.draft
+    if draft.tag_ids or draft.fee.minor or draft.fee_category_id is not None:
+        raise ValidationError("Перенос пока не поддерживает теги и комиссии переводов.")
+    if not 1900 <= draft.occurred_on.year <= 9999:
+        raise ValidationError("В книге есть дата за пределами календаря Android.")
+    if previous is not None and (
+        draft.kind == OperationKind.OPENING
+        or previous.draft.kind == OperationKind.OPENING
+        or previous.draft.amount.currency != draft.amount.currency
+        or (draft == previous.draft) != item.is_deleted
+    ):
+        raise ValidationError("В книге есть исправление, которое Android не поддерживает.")
+    if previous is None and item.is_deleted:
+        raise ValidationError("У отменённой операции отсутствует исходная запись.")
+    writer.identifier(item.id)
+    writer.identifier(item.revision_id)
+    writer.identifier(previous.revision_id if previous else None)
+    writer.write(bytes([int(item.is_deleted)]))
+    writer.string(recorded_at, 40)
+    writer.string(draft.kind.value, 8)
+    writer.string(draft.occurred_on.isoformat(), 10)
+    writer.identifier(draft.account_id)
+    writer.string(draft.amount.currency.code, 3)
+    writer.integer(draft.amount.minor)
+    writer.string(draft.note, 200)
+    writer.identifier(draft.destination_account_id)
+    writer.identifier(draft.category_id)
+    writer.count(len(draft.parts), 100)
+    for part in draft.parts:
+        writer.identifier(part.category_id)
+        writer.integer(part.amount.minor)
+    writer.identifier(draft.refund_of)
+    writer.identifier(draft.refund_of_revision_id)

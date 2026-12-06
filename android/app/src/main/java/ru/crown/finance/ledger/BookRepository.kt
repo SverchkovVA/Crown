@@ -87,6 +87,9 @@ internal class BookRepository(
         return create(backup.title, newPassword, backup)
     }
 
+    suspend fun receiveCopy(copy: BookCopy, password: CharArray): Pair<BookSession, String> =
+        create(copy.ledger.title, password, copy.ledger, copy)
+
     suspend fun inspectBackup(password: CharArray, read: () -> InputStream): BackupLedger =
         withContext(Dispatchers.IO) { read().use { PortableBackup.open(it, password) } }
 
@@ -94,6 +97,7 @@ internal class BookRepository(
         name: String,
         password: CharArray,
         backup: BackupLedger?,
+        copy: BookCopy? = null,
     ): Pair<BookSession, String> = withContext(Dispatchers.IO) {
         check(!exists)
         require(name.trim().length in 1..100)
@@ -101,7 +105,7 @@ internal class BookRepository(
         try {
             val prepared = keys.create(password)
             try {
-                publish(staging, name.trim(), prepared, backup)
+                publish(staging, name.trim(), prepared, backup, copy)
                 openDatabase(prepared.id, prepared.key) to prepared.recoveryCode
             } finally {
                 prepared.key.fill(0)
@@ -116,6 +120,7 @@ internal class BookRepository(
         title: String,
         prepared: BookKeys.Creation,
         backup: BackupLedger?,
+        copy: BookCopy?,
     ) {
         val material = prepared.key.copyOf()
         val database = connect(File(staging, "ledger.db"), material)
@@ -123,6 +128,14 @@ internal class BookRepository(
             database.withTransaction {
                 database.identity().insert(BookRow(prepared.id, title))
                 if (backup != null) restoreLedger(database, backup)
+                if (copy != null) {
+                    val storage = database.openHelper.writableDatabase
+                    copy.saveSourceVersions(storage)
+                    storage.query("PRAGMA foreign_key_check").use { check(!it.moveToFirst()) }
+                    storage.query("PRAGMA integrity_check").use {
+                        check(it.moveToFirst() && it.getString(0) == "ok" && !it.moveToNext())
+                    }
+                }
             }
         } finally {
             try {

@@ -9,7 +9,7 @@ from threading import RLock
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 from sqlalchemy.exc import DatabaseError
 from sqlcipher3 import dbapi2 as sqlcipher
 
@@ -25,6 +25,7 @@ from personal_finance.application.organization import Organization
 from personal_finance.application.periods import Periods
 from personal_finance.application.planning_scenarios import PlanningScenarios
 from personal_finance.domain.errors import VaultError
+from personal_finance.domain.ledger import Operation
 from personal_finance.domain.models import validate_name
 from personal_finance.infrastructure.persistence.bonus_repository import SqlBonusRepository
 from personal_finance.infrastructure.persistence.catalog_repository import SqlCatalogRepository
@@ -224,6 +225,7 @@ class VaultSession:
                 )
                 else None
             )
+            self._ledger_repository = ledger_repository
             self.ledger = Ledger(ledger_repository) if ledger_repository is not None else None
             self.exporting = (
                 Exporting(
@@ -392,6 +394,13 @@ class VaultSession:
                 raise VaultError(
                     "Парольная фраза заменена. Устройство не подтвердило запись каталога."
                 ) from exc
+
+    def read_operation_history(self, connection: Connection, operation_id: str) -> list[Operation]:
+        """Читает версии в транзакции снимка открытой книги."""
+        self.ensure_open()
+        if self._ledger_repository is None:
+            raise VaultError("В открытой книге нет финансового журнала.")
+        return self._ledger_repository.history_in_transaction(connection, operation_id)
 
     def check_integrity(self) -> None:
         with self.mutex:

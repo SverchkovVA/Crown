@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -39,12 +41,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import ru.crown.finance.ledger.BookLocations
+import ru.crown.finance.ledger.BookRepository
 import ru.crown.finance.ui.CrownTheme
 import ru.crown.finance.ui.FormError
+import ru.crown.finance.ui.RecoveryScreen
+import ru.crown.finance.ui.SecretField
 import ru.crown.finance.ui.WorkspaceTitle
 import java.io.File
 import javax.net.ssl.SSLHandshakeException
@@ -61,6 +68,9 @@ private sealed interface PairScreen {
         val searching: Boolean = true,
         val edited: Boolean = false,
     ) : PairScreen
+    data class BookOffer(val title: String) : PairScreen
+    data object SavingBook : PairScreen
+    data class BookSaved(val recovery: String) : PairScreen
     data object Forgetting : PairScreen
     data class Complete(val phone: String, val registered: Boolean) : PairScreen
     data class Failed(val message: String) : PairScreen
@@ -73,6 +83,9 @@ internal class PairingActivity : ComponentActivity() {
     private var connection: PairingConnection? = null
     private var agreement: CompletableDeferred<Unit>? = null
     private var request: Job? = null
+    private var pendingPassword: CharArray? = null
+    private var bookApproval: CompletableDeferred<Unit>? = null
+    private val allowCopy get() = intent.getBooleanExtra(EXTRA_RECEIVE_COPY, false)
     private var discovery: Job? = null
     private val photoPath get() = File(cacheDir, "pairing-camera/capture.jpg")
     private val photograph = registerForActivityResult(object : ActivityResultContracts.TakePicture() {
@@ -105,6 +118,7 @@ internal class PairingActivity : ComponentActivity() {
                     PairingScreen(
                         screen, computers, ::finish, ::openCamera, ::openPictures, ::connect,
                         ::confirm, ::reset, ::openKnown, ::editAddress, ::checkConnection, ::forget,
+                        allowCopy, ::receiveCopy, ::confirmCopy,
                     )
                 }
             }
@@ -254,7 +268,75 @@ internal class PairingActivity : ComponentActivity() {
         }
     }
 
+    private fun receiveCopy(computer: PairedComputer, address: String) {
+        if (!allowCopy || connection != null) return
+        val target = try {
+            PairedComputer.parse("${address.trim()}:${computer.pin}")
+        } catch (_: IllegalArgumentException) {
+            screen = PairScreen.Failed("Введите адрес с портом, который Crown показывает на компьютере.")
+            return
+        }
+        discovery?.cancel()
+        discovery = null
+        val link = PairingConnection(target)
+        val approval = CompletableDeferred<Unit>()
+        connection = link
+        bookApproval = approval
+        screen = PairScreen.Connecting
+        request = lifecycleScope.launch {
+            try {
+                val title = withContext(Dispatchers.IO) { link.openBookOffer() }
+                screen = PairScreen.BookOffer(title)
+                withTimeout(100_000) { approval.await() }
+                val secret = checkNotNull(pendingPassword)
+                pendingPassword = null
+                val recovery = try {
+                    screen = PairScreen.SavingBook
+                    val copy = withContext(Dispatchers.IO) { link.receiveBook(title) }
+                    withContext(Dispatchers.IO + NonCancellable) {
+                        val locations = BookLocations(noBackupFilesDir)
+                        val destination = BookRepository(applicationContext, locations.path(locations.nextNumber()))
+                        val (book, code) = destination.receiveCopy(copy, secret)
+                        book.close()
+                        runCatching { link.confirmBookSaved() }
+                        code
+                    }
+                } finally {
+                    secret.fill('\u0000')
+                }
+                screen = PairScreen.BookSaved(recovery)
+            } catch (_: TimeoutCancellationException) {
+                screen = PairScreen.Failed("Время подтверждения истекло. Повторите отправку с компьютера.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                screen = PairScreen.Failed(
+                    "Получение копии не подтверждено. Проверьте список книг перед повторной отправкой.",
+                )
+            } finally {
+                link.close()
+                if (connection === link) {
+                    pendingPassword?.fill('\u0000')
+                    pendingPassword = null
+                    connection = null
+                    bookApproval = null
+                }
+            }
+        }
+    }
+
+    private fun confirmCopy(password: CharArray) {
+        val approval = bookApproval
+        if (screen !is PairScreen.BookOffer || approval == null || approval.isCompleted) {
+            password.fill('\u0000')
+            return
+        }
+        pendingPassword = password
+        approval.complete(Unit)
+    }
+
     private fun forget(computer: PairedComputer) {
+
         if (request?.isActive == true) return
         discovery?.cancel()
         discovery = null
@@ -285,12 +367,15 @@ internal class PairingActivity : ComponentActivity() {
         discovery = null
         connection = null
         agreement = null
+        bookApproval = null
+        pendingPassword?.fill('\u0000')
+        pendingPassword = null
         request = null
         screen = PairScreen.Choose
     }
 
     override fun onStop() {
-        if (connection != null || discovery?.isActive == true) reset()
+        if (screen !is PairScreen.SavingBook && (connection != null || discovery?.isActive == true)) reset()
         super.onStop()
     }
 
@@ -314,13 +399,21 @@ private fun PairingScreen(
     editAddress: (String) -> Unit,
     checkConnection: (PairedComputer, String) -> Unit,
     forget: (PairedComputer) -> Unit,
+    allowCopy: Boolean,
+    receiveCopy: (PairedComputer, String) -> Unit,
+    confirmCopy: (CharArray) -> Unit,
 ) {
+    if (state is PairScreen.BookSaved) {
+        RecoveryScreen(state.recovery, back)
+        return
+    }
+    BackHandler(enabled = state is PairScreen.SavingBook) {}
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().imePadding()
             .verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        TextButton(back) { Text("← Назад") }
+        if (state !is PairScreen.SavingBook) TextButton(back) { Text("← Назад") }
         WorkspaceTitle("Подключить компьютер")
         when (state) {
             PairScreen.Choose -> {
@@ -366,7 +459,7 @@ private fun PairingScreen(
                 OutlinedButton(reset) { Text("Отменить") }
             }
             is PairScreen.Retry -> {
-                Text("На компьютере выберите этот телефон и нажмите «Проверить связь».")
+                Text("На компьютере выберите этот телефон и то же действие, что на телефоне.")
                 if (state.searching) {
                     Text("Ищем компьютер в локальной сети…")
                     LinearProgressIndicator()
@@ -381,10 +474,39 @@ private fun PairingScreen(
                 ) {
                     Text("Проверить связь")
                 }
+                if (allowCopy) {
+                    OutlinedButton(
+                        { receiveCopy(state.computer, state.address) },
+                        enabled = state.address.isNotBlank(),
+                    ) { Text("Получить копию") }
+                }
                 OutlinedButton({ forget(state.computer) }) { Text("Забыть устройство") }
                 TextButton(reset) { Text("Все компьютеры") }
             }
+            is PairScreen.BookOffer -> {
+                Text("Новая книга", style = MaterialTheme.typography.titleLarge)
+                Text(state.title)
+                var password by remember { mutableStateOf("") }
+                var confirmation by remember { mutableStateOf("") }
+                SecretField(password, { password = it }, "Новая парольная фраза", busy = false)
+                SecretField(confirmation, { confirmation = it }, "Повторите парольную фразу", busy = false)
+                Button(
+                    onClick = {
+                        confirmCopy(password.toCharArray())
+                        password = ""
+                        confirmation = ""
+                    },
+                    enabled = password.isNotEmpty() && password == confirmation,
+                ) { Text("Принять и сохранить новую книгу") }
+                OutlinedButton(reset) { Text("Отменить") }
+            }
+            PairScreen.SavingBook -> {
+                Text("Получаем и сохраняем книгу…")
+                LinearProgressIndicator()
+            }
+            is PairScreen.BookSaved -> Unit
             PairScreen.Forgetting -> {
+
                 Text("Отзываем доступ на телефоне…")
                 LinearProgressIndicator()
             }

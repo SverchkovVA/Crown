@@ -249,10 +249,14 @@ class SqlLedgerRepository:
             raise VaultError("В истории найдены непринятые финансовые ветви.")
         return list(reversed(chain))
 
+    def history_in_transaction(self, connection: Connection, operation_id: str) -> list[Operation]:
+        require_identifier(operation_id)
+        return self._history(connection, operation_id)
+
     def history(self, operation_id: str) -> list[Operation]:
         require_identifier(operation_id)
         with self._mutex, self._engine.connect() as connection:
-            return self._history(connection, operation_id)
+            return self.history_in_transaction(connection, operation_id)
 
     def _current_operations(self, connection: Connection) -> list[Operation]:
         rows = connection.execute(

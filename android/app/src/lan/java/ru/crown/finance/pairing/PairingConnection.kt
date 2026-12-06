@@ -1,5 +1,7 @@
 package ru.crown.finance.pairing
 
+import ru.crown.finance.ledger.BookCopy
+import ru.crown.finance.ledger.MAX_BOOK_COPY_BYTES
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.IOException
@@ -60,7 +62,38 @@ internal class PairingConnection(private val computer: PairedComputer) : Closeab
         return fingerprint
     }
 
+    fun openBookOffer(): String {
+        open()
+        val hello = "CROWN-LAN".toByteArray(Charsets.US_ASCII)
+        secure.outputStream.write(hello + 4.toByte())
+        authenticate(register = false)
+        val size = read.readUnsignedShort()
+        require(size in 1..400)
+        val label = ByteArray(size).also(read::readFully).decodeToString(throwOnInvalidSequence = true)
+        require(label.length <= 100 && label.isNotBlank() && label.none { it < ' ' })
+        return label
+    }
+
+    fun receiveBook(title: String): BookCopy {
+        secure.soTimeout = 30_000
+        secure.outputStream.write('Y'.code)
+        val size = read.readInt()
+        require(size in 1..MAX_BOOK_COPY_BYTES)
+        val bytes = ByteArray(size)
+        try {
+            read.readFully(bytes)
+            return BookCopy.read(bytes).also { require(it.ledger.title == title) }
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    fun confirmBookSaved() {
+        secure.outputStream.write('A'.code)
+    }
+
     private fun authenticate(register: Boolean): String {
+
         if (read.read() != 'P'.code) throw IOException("Компьютер не прислал запрос проверки")
         secure.soTimeout = 5_000
         val challenge = ByteArray(32).also(read::readFully)

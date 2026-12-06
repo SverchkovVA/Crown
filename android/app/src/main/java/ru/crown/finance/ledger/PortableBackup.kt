@@ -111,7 +111,7 @@ internal data class BackupLedger(
 
     private fun Operation.validate(knownAccounts: Set<String>, kinds: Map<String, OperationKind>) {
         require(id.length in 1..64 && date.year in 1900..9999)
-        require(description.isNotBlank() && description.length <= 200)
+        require(description.length <= 200)
         require(accountId in knownAccounts && (destinationId == null || destinationId in knownAccounts))
         val expected = if (kind == OperationKind.Refund) OperationKind.Expense else kind
         require(categoryId == null || kinds[categoryId] == expected)
@@ -317,7 +317,7 @@ private fun DataOutputStream.operation(value: Operation) {
     writeLong(value.date.toEpochDay())
     text(value.accountId)
     writeLong(value.amountMinor)
-    text(value.description)
+    text(value.description, allowEmpty = true)
     val destination = value.destinationId
     writeBoolean(destination != null)
     if (destination != null) text(destination)
@@ -333,7 +333,7 @@ private fun DataOutputStream.operation(value: Operation) {
 private fun DataInputStream.operation(version: Int): Operation {
     val base = OperationBase(
         text(), OperationKind.fromWireName(text()), LocalDate.ofEpochDay(readLong()),
-        text(), readLong(), text(), if (readBoolean()) text() else null, readLong(),
+        text(), readLong(), text(allowEmpty = true), if (readBoolean()) text() else null, readLong(),
         if (version >= 2 && readBoolean()) text() else null,
     )
     val bytes = if (version >= 3) {
@@ -355,10 +355,10 @@ private data class OperationBase(
 
 private fun DataInputStream.count(): Int = readInt().also { require(it in 0..MAX_ROWS) }
 
-private fun DataOutputStream.text(value: String) {
+private fun DataOutputStream.text(value: String, allowEmpty: Boolean = false) {
     val raw = value.toByteArray(Charsets.UTF_8)
     try {
-        require(raw.size in 1..800)
+        require(raw.size in (if (allowEmpty) 0 else 1)..800)
         writeShort(raw.size)
         write(raw)
     } finally {
@@ -366,9 +366,9 @@ private fun DataOutputStream.text(value: String) {
     }
 }
 
-private fun DataInputStream.text(): String {
+private fun DataInputStream.text(allowEmpty: Boolean = false): String {
     val size = readUnsignedShort()
-    require(size in 1..800)
+    require(size in (if (allowEmpty) 0 else 1)..800)
     val raw = ByteArray(size)
     try {
         readFully(raw)

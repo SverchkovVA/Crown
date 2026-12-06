@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from personal_finance.infrastructure.pairing.discovery import DiscoveryResponder
-from personal_finance.infrastructure.pairing.server import PairingPhase, PairingServer
+from personal_finance.infrastructure.pairing.server import BookOffer, PairingPhase, PairingServer
 from personal_finance.infrastructure.pairing.trusted_devices import TrustedDevices
 from personal_finance.infrastructure.pairing.windows_addresses import private_windows_addresses
 
@@ -89,6 +89,8 @@ class PairingPane(QWidget):
         self._permission = QCheckBox("Разрешить доступ к этой книге")
         self._permission.toggled.connect(self._set_permission)
         self._permission.hide()
+        self._copy_button = QPushButton("Отправить копию на телефон")
+        self._copy_button.hide()
         self._book_review = QLabel()
         self._book_review.setWordWrap(True)
         self._book_review.hide()
@@ -98,7 +100,10 @@ class PairingPane(QWidget):
         self._refresh_interfaces()
 
     def add_book_review(
-        self, action: Callable[[], None], source_replica: Callable[[], str | None]
+        self,
+        action: Callable[[], None],
+        source_replica: Callable[[], str | None],
+        copy_action: Callable[[], None],
     ) -> None:
         self._source_replica = source_replica
         self._book_layout.addWidget(self._permission)
@@ -107,6 +112,9 @@ class PairingPane(QWidget):
         button = QPushButton("Проверить состав книги")
         button.clicked.connect(action)
         self._book_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self._copy_button.clicked.connect(copy_action)
+        self._book_layout.addWidget(self._copy_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self._copy_button.show()
         self._book_layout.addWidget(self._book_review)
 
     def set_book_review(self, message: str) -> None:
@@ -131,6 +139,7 @@ class PairingPane(QWidget):
         self._permission.setChecked(checked)
         self._permission.blockSignals(blocked)
         self._permission.setEnabled(available)
+        self._copy_button.setEnabled(available and checked and self.interface.count() > 0)
 
     @Slot(bool)
     def _set_permission(self, allowed: bool) -> None:
@@ -152,6 +161,7 @@ class PairingPane(QWidget):
             if allowed
             else "Доступ выбранного телефона к открытой книге отозван."
         )
+        self._refresh_permission()
 
     @Slot()
     def _refresh_interfaces(self) -> None:
@@ -165,6 +175,7 @@ class PairingPane(QWidget):
         ready = self.interface.count() > 0
         self.start_button.setEnabled(ready)
         self.check_button.setEnabled(ready and self.peer.count() > 0)
+        self._refresh_permission()
         self.status.setText(
             "Выберите сеть, к которой подключён телефон."
             if ready
@@ -211,12 +222,22 @@ class PairingPane(QWidget):
         self.forget_button.setEnabled(ready)
         self._refresh_permission()
 
-    def _open_connection(self, known_peer: str | None) -> None:
+    def offer_copy(self, title: str, payload: bytearray, replica: str) -> None:
+        peer = self.peer.currentData()
+        if not self.isVisible() or not isinstance(peer, str) or self._server is not None:
+            payload[:] = bytes(len(payload))
+            return
+        book = BookOffer(title, payload, lambda: self._registry.allows_book(peer, replica))
+        self._open_connection(peer, book=book)
+
+    def _open_connection(self, known_peer: str | None, *, book: BookOffer | None = None) -> None:
         address = self.interface.currentData()
         if self._server is not None or not isinstance(address, str):
+            if book is not None:
+                book.clear()
             return
         try:
-            self._server = PairingServer(address, self._registry, known_peer=known_peer)
+            self._server = PairingServer(address, self._registry, known_peer=known_peer, book=book)
             if known_peer is None:
                 image = io.BytesIO()
                 segno.make_qr(self._server.invitation.qr_text(), error="m").save(
@@ -228,6 +249,8 @@ class PairingPane(QWidget):
                 self.qr.setPixmap(pixmap)
                 self.qr.show()
         except (OSError, ValueError):
+            if book is not None:
+                book.clear()
             self.reset()
             self.status.setText(
                 "Не удалось открыть подключение. Проверьте сеть и список устройств."
@@ -247,6 +270,7 @@ class PairingPane(QWidget):
         self.peer.setEnabled(False)
         self.forget_button.setEnabled(False)
         self._permission.setEnabled(False)
+        self._copy_button.setEnabled(False)
         self.interface.setEnabled(False)
         self.refresh_button.setEnabled(False)
         self._timer.start(250)
@@ -295,7 +319,14 @@ class PairingPane(QWidget):
             if server.known_peer is not None:
                 invitation = server.invitation
                 hint += f" Адрес для ручного ввода · {invitation.address}:{invitation.port}."
+            if server.book is not None:
+                hint = (
+                    "На телефоне откройте список книг и выберите «Получить копию». "
+                    f"Адрес · {server.invitation.address}:{server.invitation.port}."
+                )
             self.status.setText(f"{hint} Осталось {left} с.")
+        elif status.phase is PairingPhase.COPYING:
+            self.status.setText(f"Телефон получает и сохраняет книгу. Осталось {left} с.")
         elif status.phase is PairingPhase.VERIFY:
             self.qr.clear()
             self.qr.hide()
@@ -313,16 +344,23 @@ class PairingPane(QWidget):
             self.reset()
             self.status.setText(
                 {
-                    PairingPhase.CONNECTED: (
-                        "Сопряжение подтверждено. Телефон сохранён."
-                        if server.known_peer is None
-                        else "Связь с доверенным телефоном подтверждена."
-                    ),
+                    PairingPhase.CONNECTED: self._connected_message(server),
                     PairingPhase.EXPIRED: "Срок ожидания истёк. Откройте подключение заново.",
                     PairingPhase.CANCELLED: "Подключение закрыто.",
-                    PairingPhase.INTERRUPTED: "Подключение прервано. Попробуйте ещё раз.",
+                    PairingPhase.INTERRUPTED: (
+                        "Сохранение не подтверждено. Проверьте список книг на телефоне."
+                        if server.book is not None else "Подключение прервано. Попробуйте ещё раз."
+                    ),
                 }[status.phase]
             )
+
+    @staticmethod
+    def _connected_message(server: PairingServer) -> str:
+        if server.book is not None:
+            return "Телефон подтвердил сохранение новой книги."
+        if server.known_peer is None:
+            return "Сопряжение подтверждено. Телефон сохранён."
+        return "Связь с доверенным телефоном подтверждена."
 
     def showEvent(self, event: QShowEvent) -> None:
         self._refresh_devices()

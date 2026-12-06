@@ -65,6 +65,7 @@ from personal_finance.application.ocr_cards import (
     OcrHistoryPreview,
 )
 from personal_finance.application.ocr_review import OcrReviewDefaults, suggest_corrections
+from personal_finance.application.book_transfer import snapshot_for_android
 from personal_finance.application.sync_preflight import describe_book_transfer
 from personal_finance.application.vault import VaultSession, create_vault, open_vault
 from personal_finance.domain.account_position import AccountPosition
@@ -1944,7 +1945,9 @@ class MainWindow(QMainWindow):
         self.settings_tabs.addTab(appearance, "Оформление")
         self.pairing_pane = PairingPane()
         self.pairing_pane.add_book_review(
-            self._inspect_book_transfer, lambda: self.session.replica_id if self.session else None
+            self._inspect_book_transfer,
+            lambda: self.session.replica_id if self.session else None,
+            self._offer_book_transfer,
         )
         self.settings_tabs.addTab(self.pairing_pane, "Подключить телефон")
         layout.addWidget(self.settings_tabs, 1)
@@ -1966,6 +1969,20 @@ class MainWindow(QMainWindow):
         self._job(
             lambda: describe_book_transfer(session), show, "Проверка состава открытой книги…"
         )
+
+    @Slot()
+    def _offer_book_transfer(self) -> None:
+        session = self.session
+        if session is None:
+            return
+
+        def ready(payload: bytearray) -> None:
+            if self.session is session:
+                self.pairing_pane.offer_copy(session.name, payload, session.replica_id)
+            else:
+                payload[:] = bytes(len(payload))
+
+        self._job(lambda: snapshot_for_android(session), ready, "Подготовка копии для телефона…")
 
     def _workspace(self) -> QWidget:
         page = QWidget()
