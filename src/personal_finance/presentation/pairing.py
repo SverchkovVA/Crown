@@ -2,7 +2,7 @@ import io
 from collections.abc import Callable
 
 import segno
-from PySide6.QtCore import Qt, QTimer, Slot
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Slot
 from PySide6.QtGui import QHideEvent, QPixmap, QShowEvent
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -212,11 +212,17 @@ class PairingPane(QWidget):
 
     @Slot()
     def _refresh_permission(self) -> None:
+        peer = self.peer.currentData()
+        idle = self._server is None
+        has_selection = idle and isinstance(peer, str)
+        has_interface = self.interface.count() > 0
+        self.check_button.setEnabled(has_selection and has_interface)
+        self.forget_button.setEnabled(has_selection)
+        self._receive_button.setEnabled(has_selection and has_interface)
         if self._source_replica is None:
             return
-        peer = self.peer.currentData()
         replica = self._source_replica()
-        available = self._server is None and isinstance(peer, str) and replica is not None
+        available = has_selection and replica is not None
         checked = False
         if isinstance(peer, str) and replica is not None:
             try:
@@ -228,9 +234,9 @@ class PairingPane(QWidget):
         self._permission.setChecked(checked)
         self._permission.blockSignals(blocked)
         self._permission.setEnabled(available)
-        self._copy_button.setEnabled(available and checked and self.interface.count() > 0)
+        self._copy_button.setEnabled(available and checked and has_interface)
         self._sync_button.setEnabled(self._copy_button.isEnabled())
-        self._retry_button.setEnabled(self._server is None and replica is not None)
+        self._retry_button.setEnabled(idle and replica is not None)
 
     @Slot(bool)
     def _set_permission(self, allowed: bool) -> None:
@@ -265,9 +271,7 @@ class PairingPane(QWidget):
             self.interface.setCurrentIndex(index)
         ready = self.interface.count() > 0
         self.start_button.setEnabled(ready)
-        self.check_button.setEnabled(ready and self.peer.count() > 0)
         self._refresh_permission()
-        self._receive_button.setEnabled(ready and self.peer.count() > 0)
         self.status.setText(
             "Выберите сеть, к которой подключён телефон."
             if ready
@@ -299,20 +303,20 @@ class PairingPane(QWidget):
 
     def _refresh_devices(self) -> None:
         selected = self.peer.currentData()
-        self.peer.clear()
-        try:
-            for peer in self._registry.list():
-                self.peer.addItem(f"Телефон · {peer[:12]}", peer)
-        except (OSError, ValueError):
-            self.status.setText("Не удалось прочитать список доверенных телефонов.")
-        index = self.peer.findData(selected)
-        if index >= 0:
-            self.peer.setCurrentIndex(index)
-        ready = self.peer.count() > 0
-        self.peer.setEnabled(ready)
-        self.check_button.setEnabled(ready and self.interface.count() > 0)
-        self.forget_button.setEnabled(ready)
-        self._receive_button.setEnabled(ready and self.interface.count() > 0)
+        with QSignalBlocker(self.peer):
+            self.peer.clear()
+            try:
+                for peer in self._registry.list():
+                    self.peer.addItem(f"Телефон · {peer[:12]}", peer)
+            except (OSError, ValueError):
+                self.status.setText("Не удалось прочитать список доверенных телефонов.")
+            count = self.peer.count()
+            self.peer.setPlaceholderText(
+                "Выберите телефон" if count else "Нет сохранённых телефонов"
+            )
+            index = self.peer.findData(selected)
+            self.peer.setCurrentIndex(0 if count == 1 else index)
+            self.peer.setEnabled(self._server is None and count > 0)
         self._refresh_permission()
 
     def offer_copy(self, title: str, payload: bytearray, replica: str) -> None:
@@ -376,6 +380,9 @@ class PairingPane(QWidget):
                 )
             except OSError:
                 self._discovery = None
+        if exchange is not None:
+            self.set_book_review("")
+            self.set_pending_review("")
         self.cancel_button.show()
         self.start_button.hide()
         self.check_button.setEnabled(False)
