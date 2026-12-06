@@ -67,6 +67,7 @@ private sealed interface PairScreen {
         val address: String = computer.addressText(),
         val searching: Boolean = true,
         val edited: Boolean = false,
+        val error: String? = null,
     ) : PairScreen
     data class BookOffer(val title: String) : PairScreen
     data object SavingBook : PairScreen
@@ -234,17 +235,22 @@ internal class PairingActivity : ComponentActivity() {
 
     private fun editAddress(value: String) {
         val active = screen as? PairScreen.Retry ?: return
-        screen = active.copy(address = value.take(21), edited = true)
+        screen = active.copy(address = value.take(21), edited = true, error = null)
+    }
+
+    private fun retryState(computer: PairedComputer, address: String): PairScreen.Retry {
+        discovery?.cancel()
+        discovery = null
+        return PairScreen.Retry(computer, address, searching = false, edited = true)
     }
 
     private fun checkConnection(computer: PairedComputer, address: String) {
         if (connection != null) return
-        discovery?.cancel()
-        discovery = null
+        val retry = retryState(computer, address)
         val target = try {
             PairedComputer.parse("${address.trim()}:${computer.pin}")
         } catch (_: IllegalArgumentException) {
-            screen = PairScreen.Failed("Введите адрес с портом, который Crown показывает на компьютере.")
+            screen = retry.copy(error = "Введите адрес с портом, который Crown показывает на компьютере.")
             return
         }
         val link = PairingConnection(target)
@@ -258,8 +264,8 @@ internal class PairingActivity : ComponentActivity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                screen = PairScreen.Failed(
-                    "Связь не подтверждена. На компьютере выберите этот телефон и нажмите «Проверить связь»."
+                screen = retry.copy(
+                    error = "Связь не подтверждена. На компьютере выберите этот телефон и нажмите «Проверить связь».",
                 )
             } finally {
                 link.close()
@@ -270,14 +276,13 @@ internal class PairingActivity : ComponentActivity() {
 
     private fun receiveCopy(computer: PairedComputer, address: String) {
         if (!allowCopy || connection != null) return
+        val retry = retryState(computer, address)
         val target = try {
             PairedComputer.parse("${address.trim()}:${computer.pin}")
         } catch (_: IllegalArgumentException) {
-            screen = PairScreen.Failed("Введите адрес с портом, который Crown показывает на компьютере.")
+            screen = retry.copy(error = "Введите адрес с портом, который Crown показывает на компьютере.")
             return
         }
-        discovery?.cancel()
-        discovery = null
         val link = PairingConnection(target)
         val approval = CompletableDeferred<Unit>()
         connection = link
@@ -306,12 +311,12 @@ internal class PairingActivity : ComponentActivity() {
                 }
                 screen = PairScreen.BookSaved(recovery)
             } catch (_: TimeoutCancellationException) {
-                screen = PairScreen.Failed("Время подтверждения истекло. Повторите отправку с компьютера.")
+                screen = retry.copy(error = "Время подтверждения истекло. Повторите отправку с компьютера.")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                screen = PairScreen.Failed(
-                    "Получение копии не подтверждено. Проверьте список книг перед повторной отправкой.",
+                screen = retry.copy(
+                    error = "Получение копии не подтверждено. Проверьте список книг перед повторной отправкой.",
                 )
             } finally {
                 link.close()
@@ -468,6 +473,7 @@ private fun PairingScreen(
                     state.address, editAddress, label = { Text("Адрес компьютера") },
                     singleLine = true,
                 )
+                state.error?.let { FormError(it) }
                 Button(
                     { checkConnection(state.computer, state.address) },
                     enabled = state.address.isNotBlank(),
