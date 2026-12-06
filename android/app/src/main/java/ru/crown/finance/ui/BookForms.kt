@@ -98,6 +98,7 @@ internal data class BookCommands(
     val inspectTransfer: (() -> Unit)? = null,
     val transferPreflight: String? = null,
     val pairingBookId: String? = null,
+    val copyForWindows: (suspend (String) -> Pair<String, ByteArray>)? = null,
     val selectCurrency: ((MoneyCurrency) -> Unit)? = null,
     val chooseImage: ((ImageMode) -> Unit)? = null,
     val saveInvestment: ((String, InvestmentPosition, InvestmentVersion?, Boolean, () -> Unit) -> Unit)? = null,

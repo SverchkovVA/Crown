@@ -22,7 +22,12 @@ class SqlCatalogRepository:
         self._mutex = mutex
 
     def create_revision(
-        self, kind: str, payload: Mapping[str, Any], command_id: str | None
+        self,
+        kind: str,
+        payload: Mapping[str, Any],
+        command_id: str | None,
+        *,
+        copied_ids: tuple[str, str] | None = None,
     ) -> tuple[str, str]:
         command_id = command_id or str(uuid4())
         try:
@@ -75,7 +80,8 @@ class SqlCatalogRepository:
                 WHERE id=:id AND book_id=:book RETURNING sequence"""),
                 {"id": self._replica_id, "book": self._book_id},
             ).scalar_one()
-            entity_id, revision_id, group_id = (str(uuid4()) for _ in range(3))
+            entity_id, revision_id = copied_ids or (str(uuid4()), str(uuid4()))
+            group_id = str(uuid4())
             connection.execute(
                 text("""INSERT INTO entities (id,book_id,kind)
                 VALUES (:id,:book,:kind)"""),

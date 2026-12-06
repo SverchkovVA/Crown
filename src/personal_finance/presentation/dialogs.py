@@ -48,16 +48,21 @@ class CreateDialog(QDialog):
         parent: QWidget | None = None,
         *,
         restoring: bool = False,
+        receiving: bool = False,
         directory: Path | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Восстановить книгу" if restoring else "Создать финансовую книгу")
-        self._restoring = restoring
+        self.setWindowTitle(
+            "Получить копию с телефона" if receiving else (
+                "Восстановить книгу" if restoring else "Создать финансовую книгу"
+            )
+        )
+        self._restoring = restoring or receiving
         self.setMinimumWidth(580)
         layout = QVBoxLayout(self)
         introduction = QLabel(
             "Копия будет восстановлена в новую папку. Исходные книги сохранятся."
-            if restoring
+            if restoring or receiving
             else "Название и справочники хранятся в зашифрованной базе на этом устройстве."
         )
         introduction.setWordWrap(True)
@@ -65,7 +70,7 @@ class CreateDialog(QDialog):
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         self.name = QLineEdit("Личные финансы")
-        if not restoring:
+        if not self._restoring:
             form.addRow("Название", self.name)
         root = directory if directory is not None else library_directory()
         self.path = QLineEdit(str(root / f"book-{uuid4().hex[:8]}.pfvault"))
@@ -84,7 +89,7 @@ class CreateDialog(QDialog):
         self.password.setPlaceholderText("Введите парольную фразу")
         self.confirm = QLineEdit()
         self.confirm.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow("Новая парольная фраза" if restoring else "Парольная фраза", self.password)
+        form.addRow("Новая парольная фраза" if self._restoring else "Парольная фраза", self.password)
         form.addRow("Повторите фразу", self.confirm)
         layout.addLayout(form)
         note = QLabel("Сохраните пароль отдельно. После создания будет показан код восстановления.")
@@ -94,7 +99,7 @@ class CreateDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText(
-            "Восстановить" if restoring else "Создать книгу"
+            "Продолжить" if receiving else ("Восстановить" if restoring else "Создать книгу")
         )
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
         buttons.accepted.connect(self._validate)

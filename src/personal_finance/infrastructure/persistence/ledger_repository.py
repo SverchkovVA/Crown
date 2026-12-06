@@ -588,6 +588,23 @@ class SqlLedgerRepository:
                 command_id=command_id,
             )
 
+    def add_copied_operation(
+        self,
+        connection: Connection,
+        operation: Operation,
+        parent: str | None,
+        recorded_at: str | None,
+    ) -> None:
+        self._save_in_transaction(
+            connection,
+            operation.draft,
+            operation_id=operation.id if parent is not None else None,
+            expected_revision_id=parent,
+            is_deleted=operation.is_deleted,
+            validate_state=False,
+            incoming=(operation, recorded_at),
+        )
+
     def _save_in_transaction(
         self,
         connection: Connection,
@@ -599,6 +616,7 @@ class SqlLedgerRepository:
         command_id: str | None = None,
         group_id: str | None = None,
         validate_state: bool = True,
+        incoming: tuple[Operation, str | None] | None = None,
     ) -> Operation:
         """Общий путь записи; транзакцией и RLock владеет вызывающий адаптер."""
         if not isinstance(draft, OperationDraft) or type(is_deleted) is not bool:
@@ -658,7 +676,7 @@ class SqlLedgerRepository:
                     dates.append(date.fromisoformat(row["occurred_on"]))
             require_open_dates(connection, self._book_id, *dates)
         self._require_references(connection, draft, require_active=not is_deleted)
-        self._require_refund_source(connection, draft, current=not is_deleted)
+        self._require_refund_source(connection, draft, current=not is_deleted and incoming is None)
         if operation_id is not None:
             current = (
                 connection.execute(
@@ -677,7 +695,7 @@ class SqlLedgerRepository:
             if current["is_deleted"]:
                 raise ValidationError("Операция уже удалена; её история сохранена.")
         else:
-            operation_id = str(uuid4())
+            operation_id = incoming[0].id if incoming is not None else str(uuid4())
             connection.execute(
                 text("INSERT INTO entities(id,book_id,kind) VALUES (:id,:book,'operation')"),
                 {"id": operation_id, "book": self._book_id},
@@ -689,13 +707,14 @@ class SqlLedgerRepository:
             require_active=not is_deleted,
         )
         new_group = group_id is None
-        revision_id, group_id = str(uuid4()), group_id or str(uuid4())
+        revision_id = incoming[0].revision_id if incoming is not None else str(uuid4())
+        group_id = group_id or str(uuid4())
         sequence: int = connection.execute(
             text("""UPDATE replicas SET sequence=sequence+1
             WHERE id=:id AND book_id=:book RETURNING sequence"""),
             {"id": self._replica_id, "book": self._book_id},
         ).scalar_one()
-        created = utc_now()
+        created = (incoming[1] if incoming is not None else None) or utc_now()
         if new_group:
             connection.execute(
                 text(

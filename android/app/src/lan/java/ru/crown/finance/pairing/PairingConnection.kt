@@ -4,6 +4,7 @@ import ru.crown.finance.ledger.BookCopy
 import ru.crown.finance.ledger.MAX_BOOK_COPY_BYTES
 import java.io.Closeable
 import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -86,6 +87,25 @@ internal class PairingConnection(private val computer: PairedComputer) : Closeab
         } finally {
             bytes.fill(0)
         }
+    }
+
+    fun sendBook(title: String, payload: ByteArray, allowed: () -> Boolean) {
+        open()
+        val hello = "CROWN-LAN".toByteArray(Charsets.US_ASCII)
+        secure.outputStream.write(hello + 5.toByte())
+        authenticate(register = false)
+        val label = title.toByteArray(Charsets.UTF_8)
+        require(label.size in 1..400 && payload.size in 1..MAX_BOOK_COPY_BYTES)
+        val outgoing = DataOutputStream(secure.outputStream)
+        require(allowed()) { "Доступ компьютера к книге отозван." }
+        outgoing.writeShort(label.size)
+        outgoing.write(label)
+        secure.soTimeout = 120_000
+        if (read.read() != 'Y'.code) throw IOException("Компьютер не подтвердил приём книги.")
+        require(allowed()) { "Доступ компьютера к книге отозван." }
+        outgoing.writeInt(payload.size)
+        outgoing.write(payload)
+        if (read.read() != 'A'.code) throw IOException("Компьютер не подтвердил сохранение книги.")
     }
 
     fun confirmBookSaved() {

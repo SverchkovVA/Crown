@@ -10,13 +10,14 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
-from struct import pack
+from struct import pack, unpack
 from typing import Protocol
 
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from personal_finance.domain.errors import FinanceError
 from personal_finance.infrastructure.pairing.host_identity import HostIdentity
 from personal_finance.infrastructure.pairing.protocol import (
     APPROVE,
@@ -26,6 +27,7 @@ from personal_finance.infrastructure.pairing.protocol import (
     PROOF_CONTEXT,
     RECEIVED,
     RECEIVE_BOOK,
+    SEND_BOOK,
     RECONNECT,
     VERIFY,
     Invitation,
@@ -36,6 +38,7 @@ from personal_finance.infrastructure.pairing.protocol import (
 class PairingPhase(Enum):
     WAITING = auto()
     VERIFY = auto()
+    INCOMING = auto()
     CONNECTED = auto()
     COPYING = auto()
     EXPIRED = auto()
@@ -48,6 +51,8 @@ class PairingStatus:
     phase: PairingPhase
     code: str | None = None
     local_approval: bool = False
+    title: str | None = None
+    message: str | None = None
 
 
 @dataclass(frozen=True)
@@ -113,6 +118,7 @@ class PairingServer:
         lifetime: float = 120,
         known_peer: str | None = None,
         book: BookOffer | None = None,
+        receive_book: Callable[[str, bytearray], None] | None = None,
     ) -> None:
         if not is_private_lan(address) or not 0 < lifetime <= 120:
             raise ValueError("Недопустимый адрес или срок приглашения")
@@ -120,11 +126,14 @@ class PairingServer:
             raise ValueError("Телефон больше не сохранён")
         if book is not None and (known_peer is None or not book.allowed()):
             raise ValueError("Для этой книги нет разрешения телефона")
+        if receive_book is not None and (known_peer is None or book is not None):
+            raise ValueError("Для приёма книги выберите один доверенный телефон")
         identity = registry.identity()
         self._context = identity.server_context()
         self._registry = registry
         self.known_peer = known_peer
         self.book = book
+        self.receive_book = receive_book
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -163,10 +172,17 @@ class PairingServer:
             if self._status.phase is PairingPhase.VERIFY and self.seconds_left():
                 self._status = PairingStatus(PairingPhase.VERIFY, self._status.code, True)
                 self._approved.set()
+            elif self._status.phase is PairingPhase.INCOMING and self.seconds_left():
+                self._status = PairingStatus(
+                    PairingPhase.INCOMING, local_approval=True, title=self._status.title
+                )
+                self._approved.set()
 
     def close(self) -> None:
         with self._lock:
-            if self._status.phase in (PairingPhase.WAITING, PairingPhase.VERIFY, PairingPhase.COPYING):
+            if self._status.phase in (
+                PairingPhase.WAITING, PairingPhase.VERIFY, PairingPhase.INCOMING, PairingPhase.COPYING
+            ):
                 self._status = PairingStatus(PairingPhase.CANCELLED)
             self._approved.set()
             current = self._active
@@ -182,10 +198,12 @@ class PairingServer:
     def wait(self, timeout: float) -> None:
         self._thread.join(timeout)
 
-    def _set_terminal(self, phase: PairingPhase) -> None:
+    def _set_terminal(self, phase: PairingPhase, message: str | None = None) -> None:
         with self._lock:
-            if self._status.phase in (PairingPhase.WAITING, PairingPhase.VERIFY, PairingPhase.COPYING):
-                self._status = PairingStatus(phase)
+            if self._status.phase in (
+                PairingPhase.WAITING, PairingPhase.VERIFY, PairingPhase.INCOMING, PairingPhase.COPYING
+            ):
+                self._status = PairingStatus(phase, message=message)
 
     def _serve(self) -> None:
         try:
@@ -220,7 +238,11 @@ class PairingServer:
                 channel.settimeout(max(0.001, deadline - time.monotonic()))
                 channel.do_handshake()
                 if self.known_peer is not None:
-                    mode = RECEIVE_BOOK if self.book is not None else RECONNECT
+                    mode = RECONNECT
+                    if self.book is not None:
+                        mode = RECEIVE_BOOK
+                    elif self.receive_book is not None:
+                        mode = SEND_BOOK
                     if _read_exact(channel, len(mode), deadline) != mode:
                         return False
                     return self._finish_peer(channel, deadline)
@@ -277,6 +299,8 @@ class PairingServer:
                 return False
         if self.book is not None:
             return self._send_book(channel, self.book)
+        if self.receive_book is not None:
+            return self._receive_book(channel, self.receive_book)
         channel.sendall(COMPLETE)
         if _read_exact(channel, 1, deadline) != RECEIVED:
             raise ConnectionError
@@ -306,6 +330,56 @@ class PairingServer:
             if _read_exact(channel, 1, self._deadline) != RECEIVED:
                 raise ConnectionError
             self._set_terminal(PairingPhase.CONNECTED)
+        except (OSError, ValueError):
+            self._set_terminal(PairingPhase.INTERRUPTED)
+        return True
+
+    def _receive_book(
+        self, channel: ssl.SSLSocket, save: Callable[[str, bytearray], None]
+    ) -> bool:
+        try:
+            channel.sendall(COMPLETE)
+            (size,) = unpack(">H", _read_exact(channel, 2, self._deadline))
+            if not 1 <= size <= 400:
+                raise ValueError
+            title = _read_exact(channel, size, self._deadline).decode("utf-8", errors="strict")
+            if not title.strip() or len(title) > 100 or any(ord(char) < 32 for char in title):
+                raise ValueError
+            with self._lock:
+                if self._status.phase is not PairingPhase.WAITING:
+                    return True
+                self._status = PairingStatus(PairingPhase.INCOMING, title=title)
+            self._approved.wait(max(0.0, self._deadline - time.monotonic()))
+            with self._lock:
+                if self._status.phase is not PairingPhase.INCOMING:
+                    return True
+                if not self._status.local_approval or self.seconds_left() == 0:
+                    raise TimeoutError
+                self._status = PairingStatus(PairingPhase.COPYING)
+            channel.sendall(APPROVE)
+            (size,) = unpack(">I", _read_exact(channel, 4, self._deadline))
+            if not 1 <= size <= 8 * 1024 * 1024:
+                raise ValueError
+            payload = bytearray(size)
+            try:
+                view = memoryview(payload)
+                offset = 0
+                while offset < size:
+                    remaining = self._deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    channel.settimeout(remaining)
+                    received = channel.recv_into(view[offset:])
+                    if not received:
+                        raise ConnectionError
+                    offset += received
+                save(title, payload)
+            finally:
+                payload[:] = bytes(size)
+            self._set_terminal(PairingPhase.CONNECTED)
+            channel.sendall(RECEIVED)
+        except FinanceError as error:
+            self._set_terminal(PairingPhase.INTERRUPTED, str(error))
         except (OSError, ValueError):
             self._set_terminal(PairingPhase.INTERRUPTED)
         return True

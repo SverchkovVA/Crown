@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from platformdirs import user_data_dir
-from PySide6.QtCore import QDate, QEvent, QObject, QSettings, Qt, QThreadPool, QTimer, Slot
+from PySide6.QtCore import QDate, QEvent, QObject, QSettings, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QCloseEvent, QImage, QKeyEvent, QMouseEvent, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -65,6 +65,7 @@ from personal_finance.application.ocr_cards import (
     OcrHistoryPreview,
 )
 from personal_finance.application.ocr_review import OcrReviewDefaults, suggest_corrections
+from personal_finance.application.book_restore import restore_book_copy
 from personal_finance.application.book_transfer import snapshot_for_android
 from personal_finance.application.sync_preflight import describe_book_transfer
 from personal_finance.application.vault import VaultSession, create_vault, open_vault
@@ -282,6 +283,8 @@ def accept_named_form(dialog: QDialog, field: QLineEdit) -> None:
 
 
 class MainWindow(QMainWindow):
+    _received_book_code = Signal(str)
+
     def __init__(
         self,
         *,
@@ -430,6 +433,8 @@ class MainWindow(QMainWindow):
         welcome_pairing = QVBoxLayout(self._welcome_pairing_page)
         welcome_pairing.addWidget(button("← К книгам", lambda: self.root_stack.setCurrentIndex(0)))
         self.welcome_pairing = PairingPane()
+        self.welcome_pairing.add_book_receive(self._prepare_book_receive)
+        self._received_book_code.connect(self._show_received_book_code)
         welcome_pairing.addWidget(self.welcome_pairing, 1)
         self.root_stack.addWidget(self._welcome_pairing_page)
         self._themes.apply()
@@ -1983,6 +1988,34 @@ class MainWindow(QMainWindow):
                 payload[:] = bytes(len(payload))
 
         self._job(lambda: snapshot_for_android(session), ready, "Подготовка копии для телефона…")
+
+    @Slot()
+    def _prepare_book_receive(self) -> None:
+        form = CreateDialog(self, receiving=True, directory=self._book_directory())
+
+        def configured(code: int) -> None:
+            if code != QDialog.DialogCode.Accepted:
+                return
+            destination = Path(form.path.text())
+            password = form.password.text()
+            form.password.clear()
+            form.confirm.clear()
+
+            def save(title: str, payload: bytearray) -> None:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                book, recovery = restore_book_copy(
+                    destination, password, payload, expected_name=title
+                )
+                book.close()
+                self._received_book_code.emit(recovery)
+
+            self.welcome_pairing.receive_copy(save)
+
+        present_form(form, None, configured)
+
+    @Slot(str)
+    def _show_received_book_code(self, recovery: str) -> None:
+        present_form(RecoveryDialog(recovery, self), None)
 
     def _workspace(self) -> QWidget:
         page = QWidget()

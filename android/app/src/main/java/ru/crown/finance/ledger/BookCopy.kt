@@ -7,7 +7,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 
-private val signature = "CROWN-LAN-BOOK\u0001".toByteArray(Charsets.US_ASCII)
+internal val bookCopySignature = "CROWN-LAN-BOOK\u0001".toByteArray(Charsets.US_ASCII)
 internal const val MAX_BOOK_COPY_BYTES = 8 * 1024 * 1024
 private const val MAX_ROWS = 100_000
 
@@ -69,12 +69,12 @@ internal class BookCopy private constructor(
 
     companion object {
         fun read(bytes: ByteArray): BookCopy {
-            require(bytes.size in signature.size..MAX_BOOK_COPY_BYTES) { "Недопустимый размер книги" }
+            require(bytes.size in bookCopySignature.size..MAX_BOOK_COPY_BYTES) { "Недопустимый размер книги" }
             return DataInputStream(ByteArrayInputStream(bytes)).use(::readBook)
         }
 
         private fun readBook(input: DataInputStream): BookCopy {
-            require(ByteArray(signature.size).also(input::readFully).contentEquals(signature)) {
+            require(ByteArray(bookCopySignature.size).also(input::readFully).contentEquals(bookCopySignature)) {
                 "Формат переноса книги не поддерживается"
             }
             val source = input.identifier()

@@ -8,4 +8,6 @@ internal fun pairingAction(context: Context, allowCopy: Boolean = false): (() ->
 
 @Suppress("UNUSED_PARAMETER")
 @Composable
-internal fun BookPairingPermissions(bookId: String, enabled: Boolean) = Unit
+internal fun BookPairingPermissions(
+    bookId: String, enabled: Boolean, copyForWindows: (suspend (String) -> Pair<String, ByteArray>)?,
+) = Unit

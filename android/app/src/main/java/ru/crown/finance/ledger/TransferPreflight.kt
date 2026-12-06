@@ -23,16 +23,27 @@ private val extraSections = mapOf(
 )
 
 internal fun describeTransfer(db: SupportSQLiteDatabase): String {
-    val tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table'").use { rows ->
-        buildList { while (rows.moveToNext()) add(rows.getString(0)) }
-    }
     val counts = db.query(
         "SELECT (SELECT count(*) FROM ledger_operations), (SELECT count(*) FROM ledger_revisions)"
     ).use { rows ->
         check(rows.moveToFirst())
         rows.getLong(0) to rows.getLong(1)
     }
-    val sections = buildSet {
+    val sections = unsupportedTransferSections(db)
+    val (operations, amendments) = counts
+    val summary = "Операций в журнале, включая отменённые: $operations. Версий: ${operations + amendments}."
+    return if (sections.isEmpty()) {
+        "$summary\nСостав ограничен основным журналом и справочниками."
+    } else {
+        "$summary\nЗа пределами базового переноса: ${sections.sorted().joinToString()}."
+    }
+}
+
+internal fun unsupportedTransferSections(db: SupportSQLiteDatabase): Set<String> {
+    val tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table'").use { rows ->
+        buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+    }
+    return buildSet {
         for (table in tables) {
             if (table in baseTables || table.startsWith("sqlite_")) continue
             val quoted = table.replace("\"", "\"\"")
@@ -42,12 +53,5 @@ internal fun describeTransfer(db: SupportSQLiteDatabase): String {
                 add(section ?: "Дополнительные данные книги")
             }
         }
-    }
-    val (operations, amendments) = counts
-    val summary = "Операций в журнале, включая отменённые: $operations. Версий: ${operations + amendments}."
-    return if (sections.isEmpty()) {
-        "$summary\nСостав ограничен основным журналом и справочниками."
-    } else {
-        "$summary\nЗа пределами базового переноса: ${sections.sorted().joinToString()}."
     }
 }

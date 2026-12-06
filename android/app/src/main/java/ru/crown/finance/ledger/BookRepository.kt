@@ -291,17 +291,26 @@ internal class BookSession(
         describeTransfer(db.openHelper.readableDatabase)
     }
 
-    suspend fun backup(password: CharArray): ByteArray = withContext(Dispatchers.IO) {
-        val ledger = db.withTransaction {
-            BackupLedger(
+    private suspend fun backupLedger(): BackupLedger =
+        BackupLedger(
                 identity.name, dao.accounts().map(AccountRow::toAccount),
                 dao.operations().map(OperationRow::toOperation),
                 db.revisions().all().map(RevisionRow::toRevision),
                 db.categories().all().map(CategoryRow::toCategory),
                 db.control().periods(), db.control().reconciliations(), db.statements().all(), db.banks().all(), organization(), db.classification().events(), bonuses(), db.deposits().events(), db.planning().events(), db.catalog().events(), db.calendarMatches().events(), db.investments().versions(),
-            )
+        )
+
+    suspend fun backup(password: CharArray): ByteArray = withContext(Dispatchers.IO) {
+        PortableBackup.seal(db.withTransaction { backupLedger() }, password)
+    }
+
+    suspend fun copyForWindows(): ByteArray = withContext(Dispatchers.IO) {
+        val ledger = db.withTransaction {
+            val sections = unsupportedTransferSections(db.openHelper.readableDatabase)
+            require(sections.isEmpty()) { "Перенос пока не поддерживает: ${sections.sorted().joinToString()}." }
+            backupLedger()
         }
-        PortableBackup.seal(ledger, password)
+        encodeBookForWindows(identity.id, ledger)
     }
 
     suspend fun update(month: YearMonth, currency: MoneyCurrency = MoneyCurrency.RUB, change: suspend () -> Unit): LedgerSnapshot = db.withTransaction {

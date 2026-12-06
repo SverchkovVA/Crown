@@ -63,7 +63,7 @@ internal fun ProtectionPage(
             OutlinedButton(open, enabled = !commands.busy) { Text("Подключить компьютер") }
         }
         commands?.pairingBookId?.let { bookId ->
-            ru.crown.finance.pairing.BookPairingPermissions(bookId, enabled = !commands.busy)
+            ru.crown.finance.pairing.BookPairingPermissions(bookId, !commands.busy, commands.copyForWindows)
         }
         commands?.inspectTransfer?.let { inspect ->
             OutlinedButton(inspect, enabled = !commands.busy) { Text("Проверить состав книги") }

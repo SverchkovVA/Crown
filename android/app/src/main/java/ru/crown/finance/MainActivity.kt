@@ -155,6 +155,17 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         if (!current.busy) mutableState.value = current.copy(numbers = locations.numbers())
     }
 
+    suspend fun copyForWindows(bookId: String): Pair<String, ByteArray> {
+        val book = checkNotNull(session)
+        check(book.identity.id == bookId)
+        val snapshot = book.copyForWindows()
+        if (session !== book) {
+            snapshot.fill(0)
+            error("Книга закрыта.")
+        }
+        return book.identity.name to snapshot
+    }
+
     fun chooseBook(number: Int?) {
         val current = mutableState.value as? Workspace.Access ?: return
         if (current.busy || (number != null && number !in current.numbers)) return
@@ -881,6 +892,7 @@ class MainActivity : ComponentActivity() {
                                     inspectTransfer = (model::inspectTransfer).takeIf { pairComputer != null },
                                     transferPreflight = workspace.transferPreflight,
                                     pairingBookId = workspace.pairingBookId.takeIf { pairComputer != null },
+                                    copyForWindows = if (pairComputer == null) null else model::copyForWindows,
                                     selectCurrency = model::selectCurrency,
                                     chooseImage = (::openImage).takeIf { imageRecognitionAvailable() && workspace.snapshot.currency == MoneyCurrency.RUB },
                                     saveInvestment = model::saveInvestment,

@@ -3,6 +3,7 @@
 import os
 import secrets
 import tempfile
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from pathlib import Path
 from threading import RLock
@@ -133,9 +134,10 @@ class VaultSession:
                 self.replica_id: str = connection.execute(
                     text("SELECT replica_id FROM local_state WHERE id=1")
                 ).scalar_one()
-            self.catalog = Catalog(
-                SqlCatalogRepository(self.engine, book_id, self.replica_id, self.mutex)
+            self._catalog_repository = SqlCatalogRepository(
+                self.engine, book_id, self.replica_id, self.mutex
             )
+            self.catalog = Catalog(self._catalog_repository)
             ledger_repository = (
                 SqlLedgerRepository(
                     self.engine,
@@ -395,6 +397,20 @@ class VaultSession:
                     "Парольная фраза заменена. Устройство не подтвердило запись каталога."
                 ) from exc
 
+    def add_copied_catalog_record(
+        self, kind: str, fields: Mapping[str, str | None], entity: str, revision: str
+    ) -> None:
+        self.ensure_open()
+        self._catalog_repository.create_revision(kind, fields, None, copied_ids=(entity, revision))
+
+    def add_copied_operation(
+        self, connection: Connection, operation: Operation, parent: str | None, recorded_at: str | None
+    ) -> None:
+        self.ensure_open()
+        if self._ledger_repository is None:
+            raise VaultError("В открытой книге нет финансового журнала.")
+        self._ledger_repository.add_copied_operation(connection, operation, parent, recorded_at)
+
     def read_operation_history(self, connection: Connection, operation_id: str) -> list[Operation]:
         """Читает версии в транзакции снимка открытой книги."""
         self.ensure_open()
@@ -514,7 +530,13 @@ def open_vault(root: Path, credential: str, *, recovery: bool = False) -> VaultS
         raise
 
 
-def create_vault(destination: Path, name: str, password: str) -> tuple[VaultSession, str]:
+def create_vault(
+    destination: Path,
+    name: str,
+    password: str,
+    *,
+    prepare: Callable[[VaultSession], None] | None = None,
+) -> tuple[VaultSession, str]:
     destination = destination.absolute()
     name = validate_name(name)
     if destination.exists():
@@ -553,7 +575,10 @@ def create_vault(destination: Path, name: str, password: str) -> tuple[VaultSess
             engine.dispose()
         staged_session = VaultSession(staged_root, book_id, key)
         try:
-            staged_session.catalog.seed()
+            if prepare is None:
+                staged_session.catalog.seed()
+            else:
+                prepare(staged_session)
             staged_session.check_integrity()
         finally:
             staged_session.close()
