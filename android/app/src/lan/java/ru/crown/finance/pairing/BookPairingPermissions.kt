@@ -234,6 +234,7 @@ internal fun BookPairingPermissions(
                         try {
                             result = syncActions.choose(bookId, entry.incoming.version, local.version, remote)
                             pending = syncActions.review(bookId)
+                            position = 0
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (problem: IllegalArgumentException) {

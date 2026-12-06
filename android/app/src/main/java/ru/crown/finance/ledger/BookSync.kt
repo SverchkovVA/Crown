@@ -125,7 +125,11 @@ internal fun SupportSQLiteDatabase.inspectSyncInbox(
     val localCurrencies = ledger.accounts.associate { it.id to it.currency }
     val names = ledger.accounts.associate { it.id to it.name } + ledger.categories.associate { it.id to it.name }
     val packets = mutableMapOf<String, Pair<Map<String, CopyOperationVersion>, Map<String, MoneyCurrency>>>()
-    return query("SELECT version,entity,reason,packet FROM lan_sync_pending ORDER BY packet,entity").use { rows ->
+    return query(
+        """SELECT version,entity,reason,packet FROM lan_sync_pending
+        ORDER BY CASE reason WHEN 'conflict' THEN 0 WHEN 'resolved' THEN 2 ELSE 1 END,
+            packet,entity,version"""
+    ).use { rows ->
         buildList {
             while (rows.moveToNext()) {
                 val packet = rows.getString(3)

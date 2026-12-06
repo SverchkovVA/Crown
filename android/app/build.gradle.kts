@@ -58,8 +58,8 @@ android {
             dimension = "network"
             applicationIdSuffix = ".lan"
             versionNameSuffix = "-lan"
-            versionCode = 40
-            versionName = if (ocrInput == null) "0.1.0-dev40" else "0.1.0-dev40-ocr"
+            versionCode = 41
+            versionName = if (ocrInput == null) "0.1.0-dev41" else "0.1.0-dev41-ocr"
         }
     } else {
         sourceSets["main"].java.srcDir("src/noLan/java")

@@ -286,7 +286,9 @@ def inspect_pending_versions(session: VaultSession) -> list[PendingSyncReview]:
             ).first():
                 return []
             rows = connection.exec_driver_sql(
-                "SELECT version,entity,reason,packet FROM lan_sync_pending ORDER BY packet,entity"
+                """SELECT version,entity,reason,packet FROM lan_sync_pending
+                ORDER BY CASE reason WHEN 'conflict' THEN 0 WHEN 'resolved' THEN 2 ELSE 1 END,
+                    packet,entity,version"""
             ).all()
             by_packet: dict[str, dict[str, OperationRecord]] = {}
             local: dict[str, Operation | None] = {}
