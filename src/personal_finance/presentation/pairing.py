@@ -106,6 +106,14 @@ class PairingPane(QWidget):
         self._pending_view.setReadOnly(True)
         self._pending_view.setAccessibleName("Отложенные изменения книги")
         self._pending_view.hide()
+        self._pending_selector = QComboBox()
+        self._pending_selector.setAccessibleName("Отложенная версия")
+        self._pending_selector.hide()
+        self._pending_selector.currentIndexChanged.connect(self._show_pending_item)
+        self._keep_pending = QPushButton("Оставить свою версию")
+        self._take_pending = QPushButton("Принять входящую версию")
+        self._keep_pending.hide()
+        self._take_pending.hide()
         self._book_review = QLabel()
         self._book_review.setWordWrap(True)
         self._book_review.hide()
@@ -122,6 +130,7 @@ class PairingPane(QWidget):
         sync_action: Callable[[], None] | None = None,
         retry_action: Callable[[], None] | None = None,
         pending_action: Callable[[], None] | None = None,
+        choose_pending: Callable[[str, str, bool], None] | None = None,
     ) -> None:
         self._source_replica = source_replica
         self._book_layout.addWidget(self._permission)
@@ -145,7 +154,15 @@ class PairingPane(QWidget):
             pending = QPushButton("Посмотреть отложенные изменения")
             pending.clicked.connect(pending_action)
             self._book_layout.addWidget(pending, alignment=Qt.AlignmentFlag.AlignLeft)
+            self._book_layout.addWidget(self._pending_selector)
             self._book_layout.addWidget(self._pending_view)
+            actions = QHBoxLayout()
+            actions.addWidget(self._keep_pending)
+            actions.addWidget(self._take_pending)
+            self._book_layout.addLayout(actions)
+        if choose_pending is not None:
+            self._keep_pending.clicked.connect(lambda: self._choose_pending(choose_pending, False))
+            self._take_pending.clicked.connect(lambda: self._choose_pending(choose_pending, True))
         self._book_layout.addWidget(self._book_review)
 
     def add_book_receive(self, action: Callable[[], None]) -> None:
@@ -159,8 +176,35 @@ class PairingPane(QWidget):
             self._open_connection(peer, receive_book=save)
 
     def set_pending_review(self, message: str) -> None:
+        self._pending_selector.clear()
+        self._pending_selector.hide()
+        self._keep_pending.hide()
+        self._take_pending.hide()
         self._pending_view.setPlainText(message)
         self._pending_view.setVisible(bool(message))
+
+    def show_pending_items(self, items: list[tuple[str, tuple[str, str] | None]]) -> None:
+        self.set_pending_review("" if items else "Отложенных изменений нет.")
+        for index, row in enumerate(items, start=1):
+            self._pending_selector.addItem(f"Изменение {index} из {len(items)}", row)
+        self._pending_selector.setVisible(len(items) > 1)
+        self._show_pending_item()
+
+    @Slot()
+    def _show_pending_item(self) -> None:
+        row = self._pending_selector.currentData()
+        if row is None:
+            return
+        message, decision = row
+        self._pending_view.setPlainText(message)
+        self._pending_view.show()
+        self._keep_pending.setVisible(decision is not None)
+        self._take_pending.setVisible(decision is not None)
+
+    def _choose_pending(self, apply: Callable[[str, str, bool], None], remote: bool) -> None:
+        row = self._pending_selector.currentData()
+        if row is not None and row[1] is not None:
+            apply(*row[1], remote)
 
     def set_book_review(self, message: str) -> None:
         self._book_review.setText(message)

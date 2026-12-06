@@ -63,10 +63,6 @@ def inspect_book_transfer(connection: Connection) -> tuple[int, int, set[str]] |
     ).one()
     sections = set()
     if connection.exec_driver_sql(
-        "SELECT 1 FROM operation_revisions WHERE fee_category_id IS NOT NULL LIMIT 1"
-    ).first():
-        sections.add("Категории комиссий")
-    if connection.exec_driver_sql(
         "SELECT 1 FROM account_revisions "
         "WHERE currency NOT IN ('RUB','USD','EUR','CNY') LIMIT 1"
     ).first():
@@ -98,42 +94,3 @@ def describe_book_transfer(session: VaultSession) -> str:
         listed = ", ".join(sorted(sections))
         return f"{summary}\nЗа пределами базового переноса: {listed}."
     return f"{summary}\nСостав ограничен основным журналом и справочниками."
-
-            raise VaultError("В истории найдены непринятые финансовые ветви.")
-        return list(reversed(chain))
-
-    def history(self, operation_id: str) -> list[Operation]:
-        require_identifier(operation_id)
-        with self._mutex, self._engine.connect() as connection:
-            return self._history(connection, operation_id)
-
-    def _current_operations(self, connection: Connection) -> list[Operation]:
-        rows = connection.execute(
-            text(
-                self._select() + " AND r.id=e.accepted_revision_id "
-                "ORDER BY p.occurred_on DESC,r.created_at DESC,e.id"
-            ),
-            {"book": self._book_id},
-        ).mappings()
-        return [self._record(connection, row) for row in rows]
-
-    def refund_candidates(
-        self,
-        *,
-        excluding_refund_id: str | None = None,
-    ) -> list[RefundCandidate]:
-        if not self.supports_refunds:
-            raise ValidationError("Для возвратов создайте копию и восстановите её в новую папку.")
-        if excluding_refund_id is not None:
-            require_identifier(excluding_refund_id)
-        with self._mutex, self._engine.connect() as connection:
-            return calculate_refund_candidates(
-                self._current_operations(connection),
-                excluding_refund_id=excluding_refund_id,
-            )
-
-    def _require_refund_source(
-        self,
-        connection: Connection,
-        draft: OperationDraft,
-        *,

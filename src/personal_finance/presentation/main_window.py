@@ -67,9 +67,10 @@ from personal_finance.application.ocr_cards import (
 from personal_finance.application.ocr_review import OcrReviewDefaults, suggest_corrections
 from personal_finance.application.book_restore import restore_book_copy
 from personal_finance.application.book_sync import (
-    PendingSyncReview, SyncSummary, inspect_pending_versions, receive_versions, retry_pending_versions,
+    PendingSyncReview, SyncSummary, choose_sync_version, inspect_pending_versions, receive_versions, retry_pending_versions,
 )
 from personal_finance.application.book_transfer import SIGNATURE, snapshot_for_android
+from personal_finance.application.sync_choices import decode_choices
 from personal_finance.application.sync_preflight import describe_book_transfer
 from personal_finance.application.vault import VaultSession, create_vault, open_vault
 from personal_finance.domain.account_position import AccountPosition
@@ -1961,6 +1962,7 @@ class MainWindow(QMainWindow):
             self._offer_book_sync,
             self._retry_book_sync,
             self._view_pending_sync,
+            self._choose_pending_sync,
         )
         self.settings_tabs.addTab(self.pairing_pane, "Подключить телефон")
         layout.addWidget(self.settings_tabs, 1)
@@ -2010,7 +2012,10 @@ class MainWindow(QMainWindow):
 
         def ready(payload: bytearray) -> None:
             if self.session is session:
-                family = bytes(payload[len(SIGNATURE):len(SIGNATURE) + 16])
+                plain, _ = decode_choices(payload)
+                family = bytes(plain[len(SIGNATURE):len(SIGNATURE) + 16])
+                if isinstance(plain, bytearray) and plain is not payload:
+                    plain[:] = bytes(len(plain))
                 self.pairing_pane.offer_sync(family, payload, session.replica_id, merge)
             else:
                 payload[:] = bytes(len(payload))
@@ -2036,26 +2041,62 @@ class MainWindow(QMainWindow):
         if session is None:
             return
 
-        def describe(operation: Operation | None) -> str:
+        def describe(operation: Operation | None, names: dict[str, str]) -> str:
             if operation is None:
                 return "Операции ещё нет"
             draft = operation.draft
             label = "Отменена" if operation.is_deleted else OPERATION_LABELS[draft.kind]
-            parts = (draft.occurred_on.strftime("%d.%m.%Y"), label, format_money(draft.amount), draft.note)
-            return " · ".join(part for part in parts if part)
+            details = [draft.occurred_on.strftime("%d.%m.%Y"), label, format_money(draft.amount)]
+            details.append(names.get(draft.account_id, draft.account_id))
+            if draft.destination_account_id:
+                details.append("на счёт " + names.get(draft.destination_account_id, draft.destination_account_id))
+            if draft.category_id:
+                details.append(names.get(draft.category_id, draft.category_id))
+            for part in draft.parts:
+                details.append(names.get(part.category_id, part.category_id) + " " + format_money(part.amount))
+            if draft.fee.minor:
+                category = names.get(draft.fee_category_id or "", "Без категории")
+                details.append(f"комиссия {format_money(draft.fee)} · {category}")
+            if draft.note:
+                details.append(draft.note)
+            return " · ".join(details)
 
-        def ready(entries: list[PendingSyncReview]) -> None:
+        def load() -> tuple[list[PendingSyncReview], dict[str, str]]:
+            names = {row.id: row.name for row in session.catalog.accounts()}
+            names.update({row.id: row.name for row in session.catalog.categories()})
+            return inspect_pending_versions(session), names
+
+        def ready(result: tuple[list[PendingSyncReview], dict[str, str]]) -> None:
+            entries, names = result
             if self.session is not session:
                 return
-            blocks = [
-                f"{item.reason.capitalize()}\n"
-                f"В этой книге · {describe(item.local)}\n"
-                f"С другого устройства · {describe(item.incoming)}"
+            self.pairing_pane.show_pending_items([
+                (
+                    f"{item.reason.capitalize()}\n"
+                    f"В этой книге · {describe(item.local, names)}\n"
+                    f"С другого устройства · {describe(item.incoming, names)}",
+                    (item.incoming.revision_id, item.local.revision_id) if item.can_choose and item.local else None,
+                )
                 for item in entries
-            ]
-            self.pairing_pane.set_pending_review("\n\n".join(blocks) or "Отложенных изменений нет.")
+            ])
 
-        self._job(lambda: inspect_pending_versions(session), ready, "Чтение отложенных версий…")
+        self._job(load, ready, "Чтение отложенных версий…")
+
+    def _choose_pending_sync(self, incoming: str, expected: str, take_incoming: bool) -> None:
+        session = self.session
+        if session is None:
+            return
+
+        def ready(message: str) -> None:
+            if self.session is session:
+                self.pairing_pane.set_book_review(message)
+                self.pairing_pane.set_pending_review("")
+                self.refresh()
+
+        self._job(
+            lambda: choose_sync_version(session, incoming, expected, take_incoming=take_incoming),
+            ready, "Сохраняем решение конфликта…",
+        )
 
     @Slot(object)
     def _refresh_sync_book(self, session: object) -> None:

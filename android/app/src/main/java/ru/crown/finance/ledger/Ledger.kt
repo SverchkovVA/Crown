@@ -37,6 +37,7 @@ internal data class Operation(
     val parts: List<Allocation> = emptyList(),
     val refundOf: String? = null,
     val refundVersion: String? = null,
+    val feeCategoryId: String? = null,
 ) {
     init {
         if (kind == OperationKind.Opening) {
@@ -45,6 +46,7 @@ internal data class Operation(
             require(amountMinor > 0)
         }
         require(feeMinor >= 0)
+        require(feeCategoryId == null || (kind == OperationKind.Transfer && feeMinor > 0 && feeCategoryId.length in 1..64))
         val classified = kind in categoryKinds || kind == OperationKind.Refund
         require(categoryId == null || (categoryId.length in 1..64 && classified))
         require(parts.isEmpty() || (classified && categoryId == null && parts.size in 2..100))

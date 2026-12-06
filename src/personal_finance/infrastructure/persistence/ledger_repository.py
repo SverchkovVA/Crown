@@ -596,6 +596,7 @@ class SqlLedgerRepository:
         recorded_at: str | None,
         *,
         validate_state: bool = False,
+        resolving: bool = False,
     ) -> None:
         self._save_in_transaction(
             connection,
@@ -605,6 +606,7 @@ class SqlLedgerRepository:
             is_deleted=operation.is_deleted,
             validate_state=validate_state,
             incoming=(operation, recorded_at),
+            resolving=resolving,
         )
 
     def _save_in_transaction(
@@ -619,6 +621,7 @@ class SqlLedgerRepository:
         group_id: str | None = None,
         validate_state: bool = True,
         incoming: tuple[Operation, str | None] | None = None,
+        resolving: bool = False,
     ) -> Operation:
         """Общий путь записи; транзакцией и RLock владеет вызывающий адаптер."""
         if not isinstance(draft, OperationDraft) or type(is_deleted) is not bool:
@@ -694,7 +697,7 @@ class SqlLedgerRepository:
                 raise ValidationError(
                     "Операция уже изменена. Обновите журнал и повторите действие."
                 )
-            if current["is_deleted"]:
+            if current["is_deleted"] and not resolving:
                 raise ValidationError("Операция уже удалена; её история сохранена.")
         else:
             operation_id = incoming[0].id if incoming is not None else str(uuid4())

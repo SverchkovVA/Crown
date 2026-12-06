@@ -114,6 +114,11 @@ internal class CatalogState private constructor(
             require(!archived(CatalogType.Account, id) || id in retainedAccounts) { "Нельзя назначить архивный счёт новой операции" }
         }
         val retainedCategories = listOfNotNull(retained, purchase).flatMap { it.allocations().mapNotNull { part -> part.categoryId } }.toSet()
+        operation.feeCategoryId?.let { id ->
+            val category = get(CatalogType.Category, id).value
+            require(category.kind == OperationKind.Expense.wireName) { "Для комиссии выберите расходную категорию" }
+            require(!category.archived || retained?.feeCategoryId == id) { "Нельзя назначить архивную категорию комиссии" }
+        }
         val expected = if (operation.kind == OperationKind.Refund) OperationKind.Expense else operation.kind
         for (id in operation.allocations().mapNotNull { it.categoryId }) {
             val category = get(CatalogType.Category, id).value

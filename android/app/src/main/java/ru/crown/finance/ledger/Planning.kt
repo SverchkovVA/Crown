@@ -48,7 +48,7 @@ internal fun executeBudget(plan: BudgetPlan, operations: List<Operation>, checkC
                 operation.allocations().filter { plan.categories == null || it.categoryId in plan.categories }
                     .fold(BigInteger.ZERO) { total, part -> total + part.amountMinor.toBigInteger() * sign }
             }
-            OperationKind.Transfer -> if (plan.categories == null || null in plan.categories) operation.feeMinor.toBigInteger() else BigInteger.ZERO
+            OperationKind.Transfer -> if (plan.categories == null || operation.feeCategoryId in plan.categories) operation.feeMinor.toBigInteger() else BigInteger.ZERO
             else -> BigInteger.ZERO
         }
         if (spent == BigInteger.ZERO) null else BudgetSource(operation, spent)

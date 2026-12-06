@@ -114,6 +114,7 @@ internal data class PendingSyncEntry(
     val local: CopyOperationVersion?,
     val incomingCurrency: MoneyCurrency,
     val localCurrency: MoneyCurrency?,
+    val names: Map<String, String>,
 )
 
 internal fun SupportSQLiteDatabase.inspectSyncInbox(
@@ -122,6 +123,7 @@ internal fun SupportSQLiteDatabase.inspectSyncInbox(
     if (!hasSyncTable("lan_sync_pending")) return emptyList()
     val local = history.associateBy { it.value.id }
     val localCurrencies = ledger.accounts.associate { it.id to it.currency }
+    val names = ledger.accounts.associate { it.id to it.name } + ledger.categories.associate { it.id to it.name }
     val packets = mutableMapOf<String, Pair<Map<String, CopyOperationVersion>, Map<String, MoneyCurrency>>>()
     return query("SELECT version,entity,reason,packet FROM lan_sync_pending ORDER BY packet,entity").use { rows ->
         buildList {
@@ -132,7 +134,7 @@ internal fun SupportSQLiteDatabase.inspectSyncInbox(
                         check(it.moveToFirst())
                         val bytes = it.getBlob(0)
                         try {
-                            val copy = BookCopy.read(bytes)
+                            val copy = decodeSyncPacket(bytes).book
                             copy.versions.associateBy(CopyOperationVersion::version) to
                                 copy.ledger.accounts.associate { account -> account.id to account.currency }
                         } finally {
@@ -144,7 +146,7 @@ internal fun SupportSQLiteDatabase.inspectSyncInbox(
                 val current = local[rows.getString(1)]
                 add(PendingSyncEntry(
                     rows.getString(2), remote, current, currencies.getValue(remote.value.accountId),
-                    current?.let { localCurrencies.getValue(it.value.accountId) },
+                    current?.let { localCurrencies.getValue(it.value.accountId) }, names,
                 ))
             }
         }
@@ -178,75 +180,125 @@ internal fun syncCatalog(
         banks = local.banks + added.filterIsInstance<Bank>(),
         accounts = local.accounts + added.filterIsInstance<Account>(),
         categories = local.categories + added.filterIsInstance<Category>(),
-    ).also(BackupLedger::validate)
+    )
 }
 
 internal data class SyncProjection(
     val accepted: List<CopyOperationVersion>,
     val allVersions: List<CopyOperationVersion>,
+    val choices: List<SyncChoice>,
     val known: Int,
-    val waiting: List<Pair<CopyOperationVersion, String>>,
+    val waiting: Map<String, String>,
 )
 
 internal fun mergeVersions(
     local: BackupLedger,
     history: List<CopyOperationVersion>,
     incoming: List<CopyOperationVersion>,
+    localChoices: Map<String, SyncChoice>,
+    incomingChoices: Map<String, SyncChoice>,
+    archived: Set<String>,
 ): SyncProjection {
     var ledger = local
     val known = history.associateByTo(mutableMapOf(), CopyOperationVersion::version)
     val heads = history.associateByTo(mutableMapOf()) { it.value.id }
     val versions = history.toMutableList()
     val accepted = mutableListOf<CopyOperationVersion>()
-    val waiting = mutableListOf<Pair<CopyOperationVersion, String>>()
+    val decisions = mutableListOf<SyncChoice>()
+    val waiting = linkedMapOf<String, String>()
+    val records = incoming.associateBy(CopyOperationVersion::version)
     val closed = closedMonths(local.periods)
+    val resolved = resolutionSlots(history, localChoices).toMutableSet()
+    ledger.validate(resolved)
+    val ordinal = history.groupingBy { it.value.id }.eachCount().toMutableMap()
     var duplicate = 0
 
+    fun archive(parent: String?) {
+        var current = parent
+        while (current != null && current !in known && current in records) {
+            if (current in waiting) waiting[current] = "resolved"
+            current = records.getValue(current).parent
+        }
+    }
+
     for (entry in incoming) {
+        val choice = incomingChoices[entry.version]
         val previous = known[entry.version]
         if (previous != null) {
-            require(previous.contentHash() == entry.contentHash()) { "Повторная версия содержит другие данные." }
+            require(choice == localChoices[entry.version] && previous.contentHash(choice) == entry.contentHash(choice)) {
+                "Повторная версия содержит другие данные."
+            }
+            duplicate++
+            if (choice != null) archive(entry.parent)
+            continue
+        }
+        if (entry.version in archived) {
             duplicate++
             continue
         }
         val head = heads[entry.value.id]
+        val adapted = if (choice != null && head != null && choice.includes(head.version)) {
+            entry.copy(parent = head.version)
+        } else entry
+        val remoteParent = records[entry.parent]
         val reason = when {
-            entry.parent != null && entry.parent !in known -> "dependency"
-            entry.parent != head?.version -> "conflict"
-            entry.refundVersion != null && entry.refundVersion !in known -> "dependency"
-            YearMonth.from(entry.value.date) in closed -> "closed"
+            adapted.parent != null && adapted.parent !in known ->
+                if (head != null && (choice != null || adapted.parent in archived)) "conflict" else "dependency"
+            adapted.parent != head?.version -> "conflict"
+            adapted.refundVersion != null && adapted.refundVersion !in known -> "dependency"
+            YearMonth.from(adapted.value.date) in closed -> "closed"
             head != null && YearMonth.from(head.value.date) in closed -> "closed"
+            choice != null && remoteParent != null && YearMonth.from(remoteParent.value.date) in closed -> "closed"
             else -> null
         }
         if (reason != null) {
-            waiting += entry to reason
+            waiting[entry.version] = reason
             continue
         }
         val candidate = if (head == null) {
-            ledger.copy(operations = ledger.operations + entry.value)
+            ledger.copy(operations = ledger.operations + adapted.value)
         } else {
-            ledger.copy(revisions = ledger.revisions + Revision(entry.value, requireNotNull(entry.recordedAt), entry.cancelled))
+            ledger.copy(revisions = ledger.revisions + Revision(adapted.value, requireNotNull(adapted.recordedAt), adapted.cancelled))
         }
+        val slot = adapted.value.id to ordinal.getOrDefault(adapted.value.id, 0)
         try {
-            candidate.validate()
+            candidate.validate(if (choice == null) resolved else resolved + slot)
         } catch (_: IllegalArgumentException) {
-            waiting += entry to "validation"
+            waiting[entry.version] = "validation"
             continue
         } catch (_: ArithmeticException) {
-            waiting += entry to "validation"
+            waiting[entry.version] = "validation"
             continue
         }
+        if (choice != null) {
+            resolved += slot
+            decisions += choice
+            archive(entry.parent)
+        }
+        ordinal[adapted.value.id] = slot.second + 1
         ledger = candidate
-        accepted += entry
-        versions += entry
-        known[entry.version] = entry
-        heads[entry.value.id] = entry
+        accepted += adapted
+        versions += adapted
+        known[adapted.version] = adapted
+        heads[adapted.value.id] = adapted
     }
-    return SyncProjection(accepted, versions, duplicate, waiting)
+    return SyncProjection(accepted, versions, decisions, duplicate, waiting)
 }
 
-internal fun CopyOperationVersion.contentHash(): String =
-    syncHash(listOf(value.fingerprint(), parent.orEmpty(), refundVersion.orEmpty(), cancelled.toString()).joinToString("/").toByteArray())
+internal fun CopyOperationVersion.contentHash(choice: SyncChoice? = null): String {
+    val lineage = if (choice == null) listOf(parent.orEmpty()) else listOf(choice.first, choice.second)
+    val parts = listOf(value.fingerprint(), refundVersion.orEmpty(), cancelled.toString()) + lineage
+    // Порядок полей обычной версии совместим с уже сохранённой очередью.
+    val content = if (choice == null) listOf(parts[0], parts[3], parts[1], parts[2]) else parts
+    return syncHash(content.joinToString("/").toByteArray())
+}
+
+internal fun SupportSQLiteDatabase.archivedSyncVersions(): Set<String> {
+    if (!hasSyncTable("lan_sync_pending")) return emptySet()
+    return query("SELECT version FROM lan_sync_pending WHERE reason='resolved'").use { rows ->
+        buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
+    }
+}
 
 internal fun syncHash(bytes: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -263,18 +315,23 @@ internal fun SupportSQLiteDatabase.prepareSyncInbox() {
 
 internal fun SupportSQLiteDatabase.storeSyncInbox(
     packet: ByteArray, incoming: List<CopyOperationVersion>, outcome: SyncProjection,
+    choices: Map<String, SyncChoice>,
 ): SyncOutcome {
     prepareSyncInbox()
-    val waiting = outcome.waiting.associate { (entry, reason) -> entry.version to reason }
+    val waiting = outcome.waiting
     val digest = syncHash(packet)
     if (waiting.isNotEmpty()) execSQL("INSERT OR IGNORE INTO lan_sync_packets VALUES (?,?)", arrayOf(digest, packet))
     for (entry in incoming) {
-        val content = entry.contentHash()
-        query(
-            "SELECT content_hash FROM lan_sync_pending WHERE version=?", arrayOf(entry.version),
+        val content = entry.contentHash(choices[entry.version])
+        val archived = query(
+            "SELECT content_hash,reason FROM lan_sync_pending WHERE version=?", arrayOf(entry.version),
         ).use { row ->
-            require(!row.moveToFirst() || row.getString(0) == content) { "Повторная версия содержит другие данные." }
+            if (!row.moveToFirst()) false else {
+                require(row.getString(0) == content) { "Повторная версия содержит другие данные." }
+                row.getString(1) == "resolved"
+            }
         }
+        if (archived) continue
         val reason = waiting[entry.version]
         if (reason == null) {
             execSQL("DELETE FROM lan_sync_pending WHERE version=?", arrayOf(entry.version))
@@ -285,8 +342,9 @@ internal fun SupportSQLiteDatabase.storeSyncInbox(
         }
     }
     execSQL("DELETE FROM lan_sync_packets WHERE NOT EXISTS (SELECT 1 FROM lan_sync_pending WHERE packet=digest)")
-    val counts = query("SELECT reason,COUNT(*) FROM lan_sync_pending GROUP BY reason ORDER BY reason").use { rows ->
+    val counts = query("SELECT reason,COUNT(*) FROM lan_sync_pending WHERE reason<>'resolved' GROUP BY reason ORDER BY reason").use { rows ->
         buildMap { while (rows.moveToNext()) put(rows.getString(0), rows.getInt(1)) }
     }
     return SyncOutcome(outcome.accepted.size, outcome.known, counts)
 }
+

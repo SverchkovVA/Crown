@@ -17,7 +17,9 @@ private val signature = "CROWN-ANDROID-BACKUP".toByteArray(Charsets.US_ASCII)
 private const val RUB_ONLY_VERSION: Byte = 14
 private const val CURRENCIES_VERSION: Byte = 15
 private const val INVESTMENTS_VERSION: Byte = 16
-private const val CURRENT_VERSION: Byte = 17
+private const val SYNC_VERSION: Byte = 17
+private const val CHOICES_VERSION: Byte = 18
+private const val CURRENT_VERSION: Byte = 19
 private const val SALT_BYTES = 16
 private const val IV_BYTES = 12
 private const val TAG_BYTES = 16
@@ -46,7 +48,7 @@ internal data class BackupLedger(
     val investmentVersions: List<InvestmentVersion> = emptyList(),
     val sync: SyncBackup? = null,
 ) {
-    fun validate() {
+    fun validate(resolved: Set<Pair<String, Int>> = sync?.decisionSlots().orEmpty()) {
         require(title.isNotBlank() && title.length <= 100)
         require(accounts.size <= MAX_ROWS && operations.size <= MAX_ROWS && revisions.size <= MAX_ROWS)
         require(categories.size <= MAX_ROWS && banks.size <= MAX_ROWS)
@@ -68,6 +70,7 @@ internal data class BackupLedger(
         val sourceOperations = operations.associateBy(Operation::id)
         val current = mutableMapOf<String, Operation>()
         val cancelled = mutableSetOf<String>()
+        val ordinal = mutableMapOf<String, Int>()
         for (operation in operations) {
             operation.validate(ids, kinds)
             checkOperationCurrencies(operation, currencies, purchase = operation.refundOf?.let(sourceOperations::get))
@@ -75,16 +78,20 @@ internal data class BackupLedger(
         }
         for (revision in revisions) {
             val value = revision.value
-            require(revision.recordedAt != null && value.id !in cancelled)
+            val currentOrdinal = ordinal.getOrDefault(value.id, 0) + 1
+            ordinal[value.id] = currentOrdinal
+            val resolution = (value.id to currentOrdinal) in resolved
+            require(revision.recordedAt != null && (value.id !in cancelled || resolution))
             val previous = requireNotNull(current[value.id])
             require(previous.kind != OperationKind.Opening && value.kind != OperationKind.Opening)
             value.validate(ids, kinds)
             checkOperationCurrencies(value, currencies, previous, value.refundOf?.let(sourceOperations::get))
             if (revision.cancelled) {
-                require(value == previous)
+                require(value == previous || resolution)
                 cancelled.add(value.id)
             } else {
-                require(value != previous)
+                require(value != previous || resolution)
+                cancelled.remove(value.id)
             }
             current[value.id] = value
         }
@@ -119,6 +126,7 @@ internal data class BackupLedger(
         val expected = if (kind == OperationKind.Refund) OperationKind.Expense else kind
         require(categoryId == null || kinds[categoryId] == expected)
         require(parts.all { it.categoryId == null || kinds[it.categoryId] == expected })
+        require(feeCategoryId == null || kinds[feeCategoryId] == OperationKind.Expense)
     }
 }
 
@@ -128,7 +136,9 @@ internal object PortableBackup {
         val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
         val iv = ByteArray(IV_BYTES).also(random::nextBytes)
         val version = when {
-            data.sync != null -> CURRENT_VERSION
+            data.operations.any { it.feeCategoryId != null } || data.revisions.any { it.value.feeCategoryId != null } -> CURRENT_VERSION
+            data.sync?.choices?.isNotEmpty() == true -> CHOICES_VERSION
+            data.sync != null -> SYNC_VERSION
             data.investmentVersions.isNotEmpty() -> INVESTMENTS_VERSION
             data.accounts.any { it.currency != MoneyCurrency.RUB } -> CURRENCIES_VERSION
             else -> RUB_ONLY_VERSION
@@ -156,7 +166,7 @@ internal object PortableBackup {
         require(encrypted.size > TAG_BYTES)
         val bytes = crypt(Cipher.DECRYPT_MODE, encrypted, password, salt, iv, header)
         try {
-            return decode(bytes, version).also(BackupLedger::validate)
+            return decode(bytes, version).also { it.validate() }
         } finally {
             bytes.fill(0)
         }
@@ -247,7 +257,8 @@ internal object PortableBackup {
                 out.catalogEvents(data.catalogEvents)
                 out.calendarMatches(data.calendarMatchEvents)
                 if (version >= INVESTMENTS_VERSION) out.investments(data.investmentVersions)
-                if (version >= CURRENT_VERSION) out.writeSyncBackup(requireNotNull(data.sync))
+                if (version >= CURRENT_VERSION) out.writeBoolean(data.sync != null)
+                if (version >= SYNC_VERSION && data.sync != null) out.writeSyncBackup(data.sync, version >= CHOICES_VERSION)
             }
             return content.toByteArray()
         } finally {
@@ -299,7 +310,8 @@ internal object PortableBackup {
         val catalogs = if (version >= 13) data.catalogEvents() else emptyList()
         val calendarMatches = if (version >= 14) data.calendarMatches() else emptyList()
         val investments = if (version >= INVESTMENTS_VERSION) data.investments() else emptyList()
-        val sync = if (version >= CURRENT_VERSION) data.readSyncBackup() else null
+        val hasSync = version >= SYNC_VERSION && (version < CURRENT_VERSION || data.readBoolean())
+        val sync = if (hasSync) data.readSyncBackup(version >= CHOICES_VERSION) else null
         require(data.read() == -1)
         BackupLedger(title, accounts, operations, revisions, categories, periods, reconciliations, receipts, banks, organization, rules, bonuses, deposits, planning, catalogs, calendarMatches, investments, sync)
     }
@@ -350,7 +362,7 @@ private fun DataInputStream.operation(version: Int): Operation {
     val extra = decodeOperationDetails(bytes)
     return Operation(
         base.id, base.kind, base.date, base.account, base.amount, base.description, base.destination,
-        base.fee, base.category, extra.parts, extra.refundOf, extra.refundVersion,
+        base.fee, base.category, extra.parts, extra.refundOf, extra.refundVersion, extra.feeCategoryId,
     )
 }
 

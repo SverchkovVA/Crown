@@ -220,10 +220,34 @@ internal fun BookPairingPermissions(
                 "conflict" -> "Конфликт версий"
                 "closed" -> "Закрытый период"
                 "dependency" -> "Ожидается связанная версия"
+                "resolved" -> "Сохранённая версия решённого конфликта"
                 else -> "Ограничение журнала"
             })
-            Text("В этой книге · " + describeVersion(entry.local, entry.localCurrency))
-            Text("С другого устройства · " + describeVersion(entry.incoming, entry.incomingCurrency))
+            Text("В этой книге · " + describeVersion(entry.local, entry.localCurrency, entry.names))
+            Text("С другого устройства · " + describeVersion(entry.incoming, entry.incomingCurrency, entry.names))
+            val local = entry.local
+            if (entry.reason == "conflict" && local != null && syncActions != null) {
+                fun select(remote: Boolean) {
+                    sending = true
+                    error = null
+                    scope.launch {
+                        try {
+                            result = syncActions.choose(bookId, entry.incoming.version, local.version, remote)
+                            pending = syncActions.review(bookId)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (problem: IllegalArgumentException) {
+                            error = problem.message ?: "Не удалось сохранить решение."
+                        } catch (_: Exception) {
+                            error = "Не удалось сохранить решение."
+                        } finally {
+                            sending = false
+                        }
+                    }
+                }
+                OutlinedButton({ select(false) }, enabled = enabled && !sending) { Text("Оставить свою версию") }
+                OutlinedButton({ select(true) }, enabled = enabled && !sending) { Text("Принять входящую версию") }
+            }
             Row {
                 OutlinedButton({ position-- }, enabled = position > 0) { Text("Назад") }
                 OutlinedButton({ position++ }, enabled = position + 1 < entries.size) { Text("Далее") }
@@ -233,7 +257,7 @@ internal fun BookPairingPermissions(
     error?.let { FormError(it) }
 }
 
-private fun describeVersion(entry: CopyOperationVersion?, currency: MoneyCurrency?): String {
+private fun describeVersion(entry: CopyOperationVersion?, currency: MoneyCurrency?, names: Map<String, String>): String {
     if (entry == null || currency == null) return "Операции ещё нет"
     val operation = entry.value
     val kind = if (entry.cancelled) "Отменена" else when (operation.kind) {
@@ -243,6 +267,20 @@ private fun describeVersion(entry: CopyOperationVersion?, currency: MoneyCurrenc
         OperationKind.Transfer -> "Перевод"
         OperationKind.Refund -> "Возврат"
     }
-    return listOf(operation.date.toString(), kind, money(operation.amountMinor, currency = currency), operation.description)
-        .filter(String::isNotBlank).joinToString(" · ")
+    return buildList {
+        add(operation.date.toString())
+        add(kind)
+        add(money(operation.amountMinor, currency = currency))
+        add(names[operation.accountId] ?: operation.accountId)
+        operation.destinationId?.let { add("на счёт " + (names[it] ?: it)) }
+        operation.categoryId?.let { add(names[it] ?: it) }
+        operation.parts.forEach { part ->
+            add((names[part.categoryId] ?: "Без категории") + " " + money(part.amountMinor, currency = currency))
+        }
+        if (operation.feeMinor > 0) {
+            add("комиссия " + money(operation.feeMinor, currency = currency) + " · " +
+                (names[operation.feeCategoryId] ?: "Без категории"))
+        }
+        if (operation.description.isNotBlank()) add(operation.description)
+    }.joinToString(" · ")
 }

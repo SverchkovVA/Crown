@@ -9,18 +9,20 @@ private val supportedKinds = setOf(AccountKind.DebitCard, AccountKind.Saving, Ac
 
 internal fun encodeBookForWindows(
     bookId: String, data: BackupLedger, origins: SyncOrigins, versions: List<CopyOperationVersion>,
+    choices: Map<String, SyncChoice> = emptyMap(),
 ): ByteArray {
-    data.validate()
+    data.validate(resolutionSlots(versions, choices))
     require(data.accounts.all { it.kind in supportedKinds && (it.kind != AccountKind.Cash || it.bankId == null) }) {
         "В книге есть вид счёта, который Windows пока не поддерживает."
     }
     require(data.catalogEvents.all { it.created }) { "Перенос истории справочников пока недоступен." }
 
     val currencies = data.accounts.associate { it.id to it.currency }
+    val withFees = versions.any { it.value.feeMinor != 0L }
     val buffer = BookCopyBuffer()
     try {
         DataOutputStream(buffer).use { output ->
-            output.write(bookCopySignature)
+            output.write(if (withFees) bookFeeSignature else bookCopySignature)
             output.id(origins.family)
             output.string(data.title, 100)
             output.count(data.banks.size)
@@ -45,7 +47,7 @@ internal fun encodeBookForWindows(
             }
             output.count(versions.size)
             for (entry in versions) {
-                output.version(entry, requireNotNull(currencies[entry.value.accountId]))
+                output.version(entry, requireNotNull(currencies[entry.value.accountId]), withFees)
             }
         }
         return buffer.toByteArray()
@@ -66,7 +68,9 @@ internal fun buildSourceHistory(
     val knownPurchases = mutableMapOf<Pair<String, String>, String>()
     for (row in rows) {
         val value = row.value
-        require(value.feeMinor == 0L) { "Перенос переводов с комиссией пока недоступен." }
+        require(value.feeMinor == 0L || value.feeCategoryId != null) {
+            "В истории есть перевод с комиссией без расходной категории."
+        }
         require(value.kind !in categoryKinds + OperationKind.Refund || value.categoryId != null || value.parts.isNotEmpty()) {
             "Для переноса в Windows назначьте категории доходам, расходам и возвратам."
         }
@@ -125,7 +129,7 @@ private fun DataOutputStream.catalogId(book: String, type: CatalogType, entity: 
     id(catalogVersion(book, type, entity, origins))
 }
 
-private fun DataOutputStream.version(entry: CopyOperationVersion, currency: MoneyCurrency) {
+private fun DataOutputStream.version(entry: CopyOperationVersion, currency: MoneyCurrency, withFees: Boolean) {
     val value = entry.value
     id(value.id)
     id(entry.version)
@@ -147,6 +151,10 @@ private fun DataOutputStream.version(entry: CopyOperationVersion, currency: Mone
     }
     id(value.refundOf)
     id(entry.refundVersion)
+    if (withFees) {
+        writeLong(value.feeMinor)
+        id(value.feeCategoryId)
+    }
 }
 
 private fun DataOutputStream.id(value: String?) {

@@ -115,7 +115,7 @@ internal class PairingConnection(private val computer: PairedComputer) : Closeab
     ): String {
         open()
         val hello = "CROWN-LAN".toByteArray(Charsets.US_ASCII)
-        secure.outputStream.write(hello + 6.toByte())
+        secure.outputStream.write(hello + 7.toByte())
         authenticate(register = false)
         val remote = UUID(read.readLong(), read.readLong()).toString()
         val outgoing = DataOutputStream(secure.outputStream)

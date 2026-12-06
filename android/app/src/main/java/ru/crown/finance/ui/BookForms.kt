@@ -69,6 +69,7 @@ internal data class BookSyncActions(
     val receive: suspend (String, ByteArray) -> String,
     val retry: suspend (String) -> String,
     val review: suspend (String) -> List<ru.crown.finance.ledger.PendingSyncEntry>,
+    val choose: suspend (String, String, String, Boolean) -> String,
 )
 
 internal data class BookCommands(
@@ -183,6 +184,7 @@ internal fun OperationEditor(
     var destination by remember { mutableStateOf(existing?.destinationId) }
     var amount by remember { mutableStateOf(existing?.let { amountText(it.amountMinor) }.orEmpty()) }
     var fee by remember { mutableStateOf(existing?.feeMinor?.takeIf { it > 0 }?.let(::amountText).orEmpty()) }
+    var feeCategory by remember { mutableStateOf(existing?.feeCategoryId) }
     var category by remember { mutableStateOf(existing?.categoryId) }
     var split by remember { mutableStateOf(existing?.parts?.isNotEmpty() == true) }
     var allocations by remember {
@@ -194,7 +196,7 @@ internal fun OperationEditor(
     var error by remember { mutableStateOf<String?>(null) }
     val transfer = kind == OperationKind.Transfer
     val availableCategories = categories.filter { it.kind == kind }
-    LaunchedEffect(kind, origin, destination, amount, fee, category, date, description, allocations, split) {
+    LaunchedEffect(kind, origin, destination, amount, fee, feeCategory, category, date, description, allocations, split) {
         error = null
         commands.clearError()
     }
@@ -224,6 +226,7 @@ internal fun OperationEditor(
                     minor, description.trim().ifBlank { kind.label() },
                     destination.takeIf { transfer }, commission, category.takeUnless { split },
                     if (split) allocations.mapIndexed { index, row -> Allocation(row.categoryId, requireNotNull(partValues[index])) } else emptyList(),
+                    feeCategoryId = feeCategory.takeIf { transfer && commission > 0 },
                 )
                 if (existing == null) {
                     commands.addOperation(operation, close)
@@ -256,7 +259,15 @@ internal fun OperationEditor(
             ) { destination = it }
         }
         Entry(amount, { amount = it.take(24) }, "Сумма, ${currency.symbol}", commands.busy, KeyboardType.Decimal)
-        if (transfer) Entry(fee, { fee = it.take(24) }, "Комиссия, ${currency.symbol}", commands.busy, KeyboardType.Decimal)
+        if (transfer) {
+            Entry(fee, { fee = it.take(24) }, "Комиссия, ${currency.symbol}", commands.busy, KeyboardType.Decimal)
+            if ((parseMinor(fee) ?: 0L) > 0L) {
+                val fees = categories.filter { it.kind == OperationKind.Expense }.associate { it.id to it.name }
+                Choice("Категория комиссии", feeCategory, listOf(null) + fees.keys,
+                    { fees[it] ?: "Без категории" }, !commands.busy) { feeCategory = it }
+                if (feeCategory == null) Text("Для обмена с Windows выберите расходную категорию комиссии.")
+            }
+        }
         DateEntry(date, { date = it }, "Дата · ДД.ММ.ГГГГ", commands.busy)
         Entry(description, { description = it.take(200) }, "Описание", commands.busy)
         if (!transfer) {

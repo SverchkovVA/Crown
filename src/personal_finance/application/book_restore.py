@@ -14,9 +14,11 @@ from personal_finance.application.book_transfer import (
     MAX_BYTES,
     MAX_ROWS,
     SIGNATURE,
+    FEE_SIGNATURE,
     _ANDROID_ACCOUNT_KINDS,
     _CURRENCIES,
 )
+from personal_finance.application.sync_choices import SyncChoice
 from personal_finance.application.vault import VaultSession, create_vault
 from personal_finance.domain.errors import ValidationError
 from personal_finance.domain.ledger import Operation, OperationDraft, OperationKind, OperationPart
@@ -50,7 +52,8 @@ class BookCopy:
 
 class _Reader:
     def __init__(self, data: bytes | bytearray) -> None:
-        if not len(SIGNATURE) <= len(data) <= MAX_BYTES or not data.startswith(SIGNATURE):
+        self.with_fees = data.startswith(FEE_SIGNATURE)
+        if not len(SIGNATURE) <= len(data) <= MAX_BYTES or not (self.with_fees or data.startswith(SIGNATURE)):
             raise ValidationError("Формат или размер пакета книги недопустим.")
         self.data = memoryview(data)
         self.position = len(SIGNATURE)
@@ -98,14 +101,14 @@ class _Reader:
         return int(unpack_from(">q", self.take(8))[0])
 
 
-def read_book_copy(data: bytes | bytearray) -> BookCopy:
+def read_book_copy(data: bytes | bytearray, decisions: dict[str, SyncChoice] | None = None) -> BookCopy:
     """Разбирает пакет до выбора каталога и открытия хранилища."""
     try:
         reader = _Reader(data)
         origin = reader.identifier()
         title = reader.name(100)
         catalog, currencies, known_revisions = _read_catalog(reader)
-        history = _read_history(reader, currencies, known_revisions)
+        history = _read_history(reader, currencies, known_revisions, decisions or {})
         if reader.remaining:
             raise ValidationError("После книги в пакете обнаружены лишние данные.")
         return BookCopy(origin, title, tuple(catalog), tuple(history))
@@ -172,7 +175,7 @@ def _read_catalog(
 
 
 def _read_history(
-    reader: _Reader, currencies: dict[str, str], known_revisions: set[str]
+    reader: _Reader, currencies: dict[str, str], known_revisions: set[str], decisions: dict[str, SyncChoice],
 ) -> list[OperationRecord]:
     versions: dict[str, Operation] = {}
     heads: dict[str, Operation] = {}
@@ -211,15 +214,22 @@ def _read_history(
             for _ in range(reader.count(100))
         )
         refund_of, refund_version = reader.optional_id(), reader.optional_id()
+        fee, fee_category = (reader.integer(), reader.optional_id()) if reader.with_fees else (0, None)
         draft = OperationDraft(
-            kind, when, account, amount, category, destination, Money(0, currency),
+            kind, when, account, amount, category, destination, Money(fee, currency), fee_category,
             note=note, parts=parts, refund_of=refund_of, refund_of_revision_id=refund_version,
         )
         previous = heads.get(identifier)
         if previous is None:
             if parent is not None or flag:
                 raise ValidationError("В пакете отсутствует исходная запись операции.")
-        elif previous.is_deleted or previous.revision_id != parent or (draft == previous.draft) != bool(flag):
+        elif previous.revision_id != parent:
+            raise ValidationError("Нарушена последовательность исправлений операции.")
+        choice = decisions.get(revision)
+        if choice is not None:
+            if choice.entity != identifier or parent not in choice.parents or kind == OperationKind.OPENING:
+                raise ValidationError("Решение не соответствует исходным версиям.")
+        elif previous is not None and (previous.is_deleted or (draft == previous.draft) != bool(flag)):
             raise ValidationError("Нарушена последовательность исправлений операции.")
         if refund_version is not None:
             expense = versions.get(refund_version)

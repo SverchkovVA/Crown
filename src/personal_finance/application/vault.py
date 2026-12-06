@@ -409,13 +409,13 @@ class VaultSession:
 
     def add_copied_operation(
         self, connection: Connection, operation: Operation, parent: str | None, recorded_at: str | None,
-        *, validate_state: bool = False,
+        *, validate_state: bool = False, resolving: bool = False,
     ) -> None:
         self.ensure_open()
         if self._ledger_repository is None:
             raise VaultError("В открытой книге нет финансового журнала.")
         self._ledger_repository.add_copied_operation(
-            connection, operation, parent, recorded_at, validate_state=validate_state,
+            connection, operation, parent, recorded_at, validate_state=validate_state, resolving=resolving,
         )
 
     def read_operation_history(self, connection: Connection, operation_id: str) -> list[Operation]:

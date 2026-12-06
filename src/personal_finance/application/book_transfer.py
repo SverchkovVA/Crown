@@ -6,12 +6,14 @@ from uuid import UUID
 
 from sqlalchemy import Connection, text
 
+from personal_finance.application.sync_choices import encode_choices, read_choices
 from personal_finance.application.sync_preflight import inspect_book_transfer
 from personal_finance.application.vault import VaultSession
 from personal_finance.domain.errors import ValidationError
 from personal_finance.domain.ledger import Operation, OperationKind
 
 SIGNATURE = b"CROWN-LAN-BOOK\x01"
+FEE_SIGNATURE = b"CROWN-LAN-BOOK\x02"
 MAX_BYTES = 8 * 1024 * 1024
 MAX_ROWS = 100_000
 _CURRENCIES = frozenset({"RUB", "USD", "EUR", "CNY"})
@@ -24,8 +26,9 @@ _ANDROID_ACCOUNT_KINDS = {
 
 
 class _BookWriter:
-    def __init__(self) -> None:
-        self.data = bytearray(SIGNATURE)
+    def __init__(self, *, with_fees: bool = False) -> None:
+        self.with_fees = with_fees
+        self.data = bytearray(FEE_SIGNATURE if with_fees else SIGNATURE)
 
     def write(self, data: bytes) -> None:
         if len(self.data) + len(data) > MAX_BYTES:
@@ -71,15 +74,22 @@ def snapshot_for_android(session: VaultSession, *, synchronizing: bool = False) 
             if sections and not synchronizing:
                 raise ValidationError("Перенос пока не поддерживает: " + ", ".join(sorted(sections)))
             session.check_integrity()
-            writer = _BookWriter()
+            with_fees = connection.exec_driver_sql(
+                "SELECT 1 FROM operation_revisions WHERE fee_minor<>0 LIMIT 1"
+            ).first() is not None
+            writer = _BookWriter(with_fees=with_fees)
             try:
                 identifier = shared_book_id(connection, session.book_id)
                 writer.identifier(identifier)
                 writer.string(session.name, 100)
                 _write_catalog(writer, connection, session.book_id)
                 writer.count(version_count)
-                _write_log(writer, session, connection)
-                return writer.data
+                choices = read_choices(connection) if synchronizing else {}
+                _write_log(writer, session, connection, set(choices))
+                result = encode_choices(writer.data, choices)
+                if result is not writer.data:
+                    writer.data[:] = bytes(len(writer.data))
+                return result
             except BaseException:
                 writer.data[:] = bytes(len(writer.data))
                 raise
@@ -136,7 +146,7 @@ def _write_catalog(writer: _BookWriter, connection: Connection, book_id: str) ->
                 writer.identifier(row["parent_id"])
 
 
-def _write_log(writer: _BookWriter, session: VaultSession, connection: Connection) -> None:
+def _write_log(writer: _BookWriter, session: VaultSession, connection: Connection, decisions: set[str]) -> None:
     stamps = {
         row.id: row.created_at
         for row in connection.execute(
@@ -176,7 +186,7 @@ def _write_log(writer: _BookWriter, session: VaultSession, connection: Connectio
         identifier = ready.popleft()
         operation, parent = by_id[identifier]
         previous = by_id[parent][0] if parent else None
-        _write_version(writer, operation, previous, stamps[identifier])
+        _write_version(writer, operation, previous, stamps[identifier], resolved=identifier in decisions)
         emitted += 1
         for follower in followers[identifier]:
             remaining[follower] -= 1
@@ -187,18 +197,19 @@ def _write_log(writer: _BookWriter, session: VaultSession, connection: Connectio
 
 
 def _write_version(
-    writer: _BookWriter, item: Operation, previous: Operation | None, recorded_at: str
+    writer: _BookWriter, item: Operation, previous: Operation | None, recorded_at: str,
+    *, resolved: bool = False,
 ) -> None:
     draft = item.draft
-    if draft.tag_ids or draft.fee.minor or draft.fee_category_id is not None:
-        raise ValidationError("Перенос пока не поддерживает теги и комиссии переводов.")
+    if draft.tag_ids:
+        raise ValidationError("Перенос пока не поддерживает теги операций.")
     if not 1900 <= draft.occurred_on.year <= 9999:
         raise ValidationError("В книге есть дата за пределами календаря Android.")
     if previous is not None and (
         draft.kind == OperationKind.OPENING
         or previous.draft.kind == OperationKind.OPENING
         or previous.draft.amount.currency != draft.amount.currency
-        or (draft == previous.draft) != item.is_deleted
+        or (not resolved and (previous.is_deleted or (draft == previous.draft) != item.is_deleted))
     ):
         raise ValidationError("В книге есть исправление, которое Android не поддерживает.")
     if previous is None and item.is_deleted:
@@ -222,3 +233,6 @@ def _write_version(
         writer.integer(part.amount.minor)
     writer.identifier(draft.refund_of)
     writer.identifier(draft.refund_of_revision_id)
+    if writer.with_fees:
+        writer.integer(draft.fee.minor)
+        writer.identifier(draft.fee_category_id)

@@ -28,6 +28,11 @@ internal data class JournalExport(
         heading.addAll(
             listOf("Точность валюты", "Сумма, мин. ед.", "Комиссия, мин. ед.", "ID операции", "ID счёта", "ID второго счёта", "ID категории", if (snapshot.currency == MoneyCurrency.RUB) "Части, копейки" else "Части, мин. ед.", "ID покупки возврата", "Версия покупки возврата"),
         )
+        val withFeeCategories = snapshot.operations.any { it.feeCategoryId != null }
+        if (withFeeCategories) {
+            heading += "ID категории комиссии"
+            if (includeNames) heading += "Категория комиссии"
+        }
         csvLine(heading)
         for (operation in snapshot.operations) {
             val fields = mutableListOf(
@@ -47,6 +52,10 @@ internal data class JournalExport(
                     partsJson(operation).toString(), operation.refundOf.orEmpty(), operation.refundVersion.orEmpty(),
                 ),
             )
+            if (withFeeCategories) {
+                fields += operation.feeCategoryId.orEmpty()
+                if (includeNames) fields += csvText(categories[operation.feeCategoryId])
+            }
             csvLine(fields)
         }
     }
@@ -86,6 +95,10 @@ internal data class JournalExport(
                 row.put("account_name", accounts[operation.accountId])
                 row.put("destination_account_name", accounts[operation.destinationId])
                 row.put("category_name", categories[operation.categoryId])
+            }
+            operation.feeCategoryId?.let { feeCategory ->
+                row.put("fee_category_id", feeCategory)
+                if (includeNames) row.put("fee_category_name", categories[feeCategory])
             }
             if (includeDescription) row.put("description", operation.description)
             entries.put(row)

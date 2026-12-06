@@ -57,6 +57,7 @@ internal data class OperationRow(
         return Operation(
             id, OperationKind.fromWireName(kind), LocalDate.parse(date), accountId, amountMinor,
             description, destinationId, feeMinor, categoryId, extra.parts, extra.refundOf, extra.refundVersion,
+            extra.feeCategoryId,
         )
     }
 }

@@ -18,7 +18,10 @@ internal data class SyncBackup(
     val origins: SyncOrigins,
     val packets: List<SavedSyncPacket>,
     val pending: List<SavedSyncPending>,
+    val choices: Map<String, SyncChoice> = emptyMap(),
 ) {
+    fun decisionSlots() = origins.versions.filterValues { it.version in choices }.keys
+
     fun validate(ledger: BackupLedger) {
         requireUuid(origins.family)
         require(origins.catalog.size <= MAX_SYNC_ROWS && origins.versions.size <= MAX_SYNC_ROWS)
@@ -53,19 +56,26 @@ internal data class SyncBackup(
                 require(expense.value.fingerprint() == revision.value.refundVersion)
             }
         }
+        require(choices.size <= MAX_SYNC_ROWS)
+        for (item in choices.values) {
+            requireUuid(item.first)
+            requireUuid(item.second)
+            val key = requireNotNull(operationVersions[item.revision])
+            require(key.first == item.entity && item.includes(origins.versions.getValue(key).parent))
+        }
         val packetKeys = packets.mapTo(mutableSetOf(), SavedSyncPacket::id)
         require(packetKeys.size == packets.size && packetKeys == pending.mapTo(mutableSetOf(), SavedSyncPending::packet))
         require(pending.map(SavedSyncPending::version).distinct().size == pending.size)
         val groups = pending.groupBy(SavedSyncPending::packet)
         for (packet in packets) {
             require(packet.id == syncHash(packet.data))
-            val parsed = BookCopy.read(packet.data)
-            require(parsed.sourceBook == origins.family)
-            val index = parsed.versions.associateBy(CopyOperationVersion::version)
+            val parsed = decodeSyncPacket(packet.data)
+            require(parsed.book.sourceBook == origins.family)
+            val index = parsed.book.versions.associateBy(CopyOperationVersion::version)
             for (record in groups.getValue(packet.id)) {
                 val entry = requireNotNull(index[record.version])
-                require(record.entity == entry.value.id && record.hash == entry.contentHash())
-                require(record.reason in setOf("conflict", "closed", "dependency", "validation"))
+                require(record.entity == entry.value.id && record.hash == entry.contentHash(parsed.choices[record.version]))
+                require(record.reason in setOf("conflict", "closed", "dependency", "validation", "resolved"))
             }
         }
     }
@@ -87,6 +97,7 @@ internal data class SyncBackup(
                 arrayOf(origin.parent, origin.refund, origin.version),
             )
         }
+        choices.values.forEach(db::saveSyncChoice)
         if (packets.isEmpty()) return
         db.prepareSyncInbox()
         for (packet in packets) db.execSQL("INSERT INTO lan_sync_packets VALUES (?,?)", arrayOf(packet.id, packet.data))
@@ -102,7 +113,8 @@ internal data class SyncBackup(
 internal fun SupportSQLiteDatabase.syncBackup(local: String): SyncBackup? {
     if (!hasSyncTable("lan_book_origin")) return null
     val origins = syncOrigins(local)
-    if (!hasSyncTable("lan_sync_packets")) return SyncBackup(origins, emptyList(), emptyList())
+    val choices = syncChoices()
+    if (!hasSyncTable("lan_sync_packets")) return SyncBackup(origins, emptyList(), emptyList(), choices)
     val packets = query("SELECT digest,payload FROM lan_sync_packets ORDER BY digest").use { rows ->
         buildList { while (rows.moveToNext()) add(SavedSyncPacket(rows.getString(0), rows.getBlob(1))) }
     }
@@ -113,10 +125,10 @@ internal fun SupportSQLiteDatabase.syncBackup(local: String): SyncBackup? {
             }
         }
     }
-    return SyncBackup(origins, packets, pending)
+    return SyncBackup(origins, packets, pending, choices)
 }
 
-internal fun DataOutputStream.writeSyncBackup(data: SyncBackup) {
+internal fun DataOutputStream.writeSyncBackup(data: SyncBackup, withChoices: Boolean) {
     writeUTF(data.origins.family)
     writeInt(data.origins.catalog.size)
     for ((key, version) in data.origins.catalog) {
@@ -147,9 +159,18 @@ internal fun DataOutputStream.writeSyncBackup(data: SyncBackup) {
         writeUTF(row.packet)
         writeUTF(row.reason)
     }
+    if (withChoices) {
+        writeInt(data.choices.size)
+        for (entry in data.choices.values) {
+            writeUTF(entry.revision)
+            writeUTF(entry.entity)
+            writeUTF(entry.first)
+            writeUTF(entry.second)
+        }
+    }
 }
 
-internal fun DataInputStream.readSyncBackup(): SyncBackup {
+internal fun DataInputStream.readSyncBackup(withChoices: Boolean): SyncBackup {
     val family = readUTF()
     val catalog = buildMap {
         repeat(syncCount()) {
@@ -176,7 +197,13 @@ internal fun DataInputStream.readSyncBackup(): SyncBackup {
     val pending = List(syncCount()) {
         SavedSyncPending(readUTF(), readUTF(), readUTF(), readUTF(), readUTF())
     }
-    return SyncBackup(SyncOrigins(family, catalog, versions), packets, pending)
+    val choices = if (!withChoices) emptyMap() else buildMap {
+        repeat(syncCount()) {
+            val item = SyncChoice(readUTF(), readUTF(), readUTF(), readUTF())
+            require(put(item.revision, item) == null)
+        }
+    }
+    return SyncBackup(SyncOrigins(family, catalog, versions), packets, pending, choices)
 }
 
 private fun DataInputStream.syncCount(): Int =

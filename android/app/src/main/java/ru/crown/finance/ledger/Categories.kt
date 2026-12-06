@@ -58,6 +58,10 @@ internal fun categoryTotals(snapshot: LedgerSnapshot): List<CategoryTotal> {
     val names = snapshot.categories.associate { it.id to it.name }
     val totals = linkedMapOf<Pair<OperationKind, String?>, BigInteger>()
     for (operation in snapshot.operations) {
+        if (operation.kind == OperationKind.Transfer && operation.feeCategoryId != null) {
+            val key = OperationKind.Expense to operation.feeCategoryId
+            totals[key] = totals.getOrDefault(key, BigInteger.ZERO) + operation.feeMinor.toBigInteger()
+        }
         if (operation.kind !in categoryKinds && operation.kind != OperationKind.Refund) continue
         val refund = operation.kind == OperationKind.Refund
         val kind = if (refund) OperationKind.Expense else operation.kind
@@ -70,7 +74,7 @@ internal fun categoryTotals(snapshot: LedgerSnapshot): List<CategoryTotal> {
     val rows = totals.map { (key, minor) ->
         CategoryTotal(names[key.second] ?: "Без категории", key.first, minor)
     }
-    val fees = snapshot.operations.filter { it.kind == OperationKind.Transfer }
+    val fees = snapshot.operations.filter { it.kind == OperationKind.Transfer && it.feeCategoryId == null }
         .fold(BigInteger.ZERO) { total, row -> total + row.feeMinor.toBigInteger() }
     val extra = if (fees.signum() > 0) listOf(CategoryTotal("Комиссии переводов", OperationKind.Expense, fees)) else emptyList()
     return (rows + extra).sortedWith(compareBy(CategoryTotal::kind).thenByDescending(CategoryTotal::minor))

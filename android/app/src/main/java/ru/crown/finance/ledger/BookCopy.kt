@@ -8,6 +8,7 @@ import java.time.LocalDate
 import java.util.UUID
 
 internal val bookCopySignature = "CROWN-LAN-BOOK\u0001".toByteArray(Charsets.US_ASCII)
+internal val bookFeeSignature = "CROWN-LAN-BOOK\u0002".toByteArray(Charsets.US_ASCII)
 internal const val MAX_BOOK_COPY_BYTES = 8 * 1024 * 1024
 private const val MAX_ROWS = 100_000
 
@@ -35,13 +36,15 @@ internal class BookCopy private constructor(
     }
 
     companion object {
-        fun read(bytes: ByteArray): BookCopy {
+        fun read(bytes: ByteArray, choices: Map<String, SyncChoice> = emptyMap()): BookCopy {
             require(bytes.size in bookCopySignature.size..MAX_BOOK_COPY_BYTES) { "Недопустимый размер книги" }
-            return DataInputStream(ByteArrayInputStream(bytes)).use(::readBook)
+            return DataInputStream(ByteArrayInputStream(bytes)).use { readBook(it, choices) }
         }
 
-        private fun readBook(input: DataInputStream): BookCopy {
-            require(ByteArray(bookCopySignature.size).also(input::readFully).contentEquals(bookCopySignature)) {
+        private fun readBook(input: DataInputStream, choices: Map<String, SyncChoice>): BookCopy {
+            val signature = ByteArray(bookCopySignature.size).also(input::readFully)
+            val withFees = signature.contentEquals(bookFeeSignature)
+            require(withFees || signature.contentEquals(bookCopySignature)) {
                 "Формат переноса книги не поддерживается"
             }
             val source = input.identifier()
@@ -76,11 +79,16 @@ internal class BookCopy private constructor(
             val originals = mutableListOf<Operation>()
             val changes = mutableListOf<Revision>()
             repeat(input.count()) {
-                val entry = input.version(currencies, versions)
+                val entry = input.version(currencies, versions, withFees)
                 val id = entry.value.id
                 val previous = heads.put(id, entry)
-                require(identifiers.add(entry.version) && previous?.version == entry.parent && previous?.cancelled != true) {
+                val choice = choices[entry.version]
+                require(identifiers.add(entry.version) && previous?.version == entry.parent &&
+                    (previous?.cancelled != true || choice != null)) {
                     "Нарушена последовательность версий операции"
+                }
+                if (choice != null) {
+                    require(choice.entity == id && choice.includes(entry.parent) && entry.value.kind != OperationKind.Opening)
                 }
                 if (previous == null) {
                     require(!entry.cancelled)
@@ -92,7 +100,7 @@ internal class BookCopy private constructor(
             }
             require(input.read() == -1) { "После книги обнаружены лишние данные" }
             val ledger = BackupLedger(title, accounts, originals, changes, categories, banks = banks)
-            ledger.validate()
+            ledger.validate(resolutionSlots(versions.values.toList(), choices))
             return BookCopy(source, ledger, catalog, versions.values.toList())
         }
     }
@@ -120,6 +128,7 @@ private fun DataInputStream.identifier(): String =
 private fun DataInputStream.version(
     currencies: Map<String, MoneyCurrency>,
     versions: Map<String, CopyOperationVersion>,
+    withFees: Boolean,
 ): CopyOperationVersion {
     val operationId = identifier()
     val version = identifier()
@@ -140,6 +149,9 @@ private fun DataInputStream.version(
     val parts = List(count(100)) { Allocation(identifier(), readLong()) }
     val purchase = optionalIdentifier()
     val purchaseVersion = optionalIdentifier()
+    val fee = if (withFees) readLong() else 0L
+    val feeCategory = if (withFees) optionalIdentifier() else null
+    require((fee != 0L) == (feeCategory != null)) { "У комиссии перевода должна быть расходная категория." }
     require((purchase == null) == (purchaseVersion == null))
     val purchaseHash = purchaseVersion?.let { reference ->
         val source = requireNotNull(versions[reference]) { "Отсутствует версия исходного расхода" }
@@ -150,6 +162,7 @@ private fun DataInputStream.version(
         id = operationId, kind = kind, date = date, accountId = account,
         amountMinor = amount, description = note, destinationId = destination,
         categoryId = category, parts = parts, refundOf = purchase, refundVersion = purchaseHash,
+        feeMinor = fee, feeCategoryId = feeCategory,
     )
     return CopyOperationVersion(operation, version, parent, purchaseVersion, time, flag == 1)
 }

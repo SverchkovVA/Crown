@@ -194,6 +194,14 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         return book.pendingVersions().takeIf { session === book }.orEmpty()
     }
 
+    suspend fun chooseSync(bookId: String, incoming: String, expected: String, remote: Boolean): String {
+        val book = checkNotNull(session)
+        check(book.identity.id == bookId)
+        val result = book.chooseSyncVersion(incoming, expected, remote)
+        refreshSyncedBook(book)
+        return result
+    }
+
     suspend fun retrySync(bookId: String): String {
         val book = checkNotNull(session)
         check(book.identity.id == bookId)
@@ -939,7 +947,7 @@ class MainActivity : ComponentActivity() {
                                     pairingBookId = workspace.pairingBookId.takeIf { pairComputer != null },
                                     copyForWindows = if (pairComputer == null) null else model::copyForWindows,
                                     syncActions = if (pairComputer == null) null else BookSyncActions(
-                                        model::prepareSync, model::receiveSync, model::retrySync, model::inspectPendingSync,
+                                        model::prepareSync, model::receiveSync, model::retrySync, model::inspectPendingSync, model::chooseSync,
                                     ),
                                     selectCurrency = model::selectCurrency,
                                     chooseImage = (::openImage).takeIf { imageRecognitionAvailable() && workspace.snapshot.currency == MoneyCurrency.RUB },

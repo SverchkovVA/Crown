@@ -40,10 +40,10 @@ internal fun Operation.fingerprint(): String {
 }
 
 internal fun Operation.encodeOperationDetails(): ByteArray? {
-    if (parts.isEmpty() && refundOf == null) return null
+    if (parts.isEmpty() && refundOf == null && feeCategoryId == null) return null
     val stream = ByteArrayOutputStream()
     DataOutputStream(stream).use { out ->
-        out.writeByte(1)
+        out.writeByte(if (feeCategoryId == null) 1 else 2)
         out.writeInt(parts.size)
         for (part in parts) {
             out.writeUTF(part.categoryId.orEmpty())
@@ -51,6 +51,7 @@ internal fun Operation.encodeOperationDetails(): ByteArray? {
         }
         out.writeUTF(refundOf.orEmpty())
         out.writeUTF(refundVersion.orEmpty())
+        feeCategoryId?.let(out::writeUTF)
     }
     return stream.toByteArray()
 }
@@ -59,20 +60,23 @@ internal data class OperationDetails(
     val parts: List<Allocation> = emptyList(),
     val refundOf: String? = null,
     val refundVersion: String? = null,
+    val feeCategoryId: String? = null,
 )
 
 internal fun decodeOperationDetails(bytes: ByteArray?): OperationDetails {
     if (bytes == null) return OperationDetails()
     require(bytes.size in 1..20_000)
     return DataInputStream(ByteArrayInputStream(bytes)).use { input ->
-        require(input.readUnsignedByte() == 1)
+        val format = input.readUnsignedByte()
+        require(format in 1..2)
         val count = input.readInt()
         require(count in 0..100)
         val parts = List(count) { Allocation(input.readUTF().ifEmpty { null }, input.readLong()) }
         val source = input.readUTF().ifEmpty { null }
         val version = input.readUTF().ifEmpty { null }
+        val feeCategory = if (format >= 2) input.readUTF().also { require(it.isNotEmpty()) } else null
         require(input.read() == -1)
-        OperationDetails(parts, source, version)
+        OperationDetails(parts, source, version, feeCategory)
     }
 }
 

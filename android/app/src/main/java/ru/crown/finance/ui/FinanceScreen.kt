@@ -671,7 +671,10 @@ private fun OperationDetails(
                         AllocationSummary(source, snapshot)
                     }
                 }
-                if (operation.feeMinor != 0L) Text("Комиссия ${money(operation.feeMinor, currency = snapshot.currency)}")
+                if (operation.feeMinor != 0L) {
+                    val name = snapshot.categories.firstOrNull { it.id == operation.feeCategoryId }?.name
+                    Text(listOfNotNull("Комиссия " + money(operation.feeMinor, currency = snapshot.currency), name).joinToString(" · "))
+                }
                 if (cancelled) FormError("Операция отменена")
                 if (history != null && history.revisions.size > 1) RevisionList(history, snapshot)
             }
@@ -821,7 +824,10 @@ private fun RevisionList(history: OperationHistory, snapshot: LedgerSnapshot) {
         Text(value.description)
         AllocationSummary(value, snapshot)
         Text("${value.date.format(DayFormat)} · ${money(value.displayedAmount(), currency = snapshot.currency)} · ${value.accountCaption(snapshot)}")
-        if (value.feeMinor != 0L) Text("Комиссия ${money(value.feeMinor, currency = snapshot.currency)}")
+        if (value.feeMinor != 0L) {
+            val name = snapshot.categories.firstOrNull { it.id == value.feeCategoryId }?.name
+            Text(listOfNotNull("Комиссия " + money(value.feeMinor, currency = snapshot.currency), name).joinToString(" · "))
+        }
     }
     HorizontalDivider(Modifier.padding(vertical = 4.dp))
 }

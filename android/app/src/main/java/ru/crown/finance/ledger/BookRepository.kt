@@ -337,7 +337,8 @@ internal class BookSession(
     private fun portableSnapshot(store: SupportSQLiteDatabase, ledger: BackupLedger): BookSyncSnapshot {
         val origins = store.syncOrigins(identity.id)
         val versions = buildSourceHistory(identity.id, ledger, origins)
-        val data = encodeBookForWindows(identity.id, ledger, origins, versions)
+        val choices = store.syncChoices()
+        val data = encodeBookForWindows(identity.id, ledger, origins, versions, choices)
         try {
             val catalog = buildList {
                 ledger.banks.forEach { add(CatalogKey(CatalogType.Bank, it.id)) }
@@ -349,7 +350,9 @@ internal class BookSession(
             store.prepareSyncOrigins(origins.family)
             store.saveCatalogOrigins(catalog)
             store.saveOperationOrigins(versions)
-            return BookSyncSnapshot(origins.family, data)
+            val packet = encodeSyncPacket(data, choices)
+            if (packet !== data) data.fill(0)
+            return BookSyncSnapshot(origins.family, packet)
         } catch (problem: Throwable) {
             data.fill(0)
             throw problem
@@ -357,7 +360,8 @@ internal class BookSession(
     }
 
     suspend fun receiveVersions(packet: ByteArray): SyncOutcome = withContext(Dispatchers.IO) {
-        val incoming = BookCopy.read(packet)
+        val decoded = decodeSyncPacket(packet)
+        val incoming = decoded.book
         db.withTransaction {
             val store = db.openHelper.writableDatabase
             val origins = store.syncOrigins(identity.id)
@@ -365,28 +369,82 @@ internal class BookSession(
             val local = backupLedger()
             val combined = syncCatalog(identity.id, origins, local, incoming)
             val history = buildSourceHistory(identity.id, local, origins)
-            val outcome = mergeVersions(combined, history, incoming.versions)
+            val outcome = mergeVersions(
+                combined, history, incoming.versions, store.syncChoices(),
+                decoded.choices, store.archivedSyncVersions(),
+            )
             for (bank in combined.banks.drop(local.banks.size)) db.banks().insert(bank)
             dao.insertAccounts(combined.accounts.drop(local.accounts.size).mapIndexed { index, account ->
                 AccountRow(account.id, account.name, local.accounts.size + index, account.bankId, account.kind.wireName, account.currency.name)
             })
             for (category in combined.categories.drop(local.categories.size)) db.categories().insert(category.toRow())
-            for (entry in outcome.accepted) {
-                val row = entry.value.toRow()
-                if (entry.parent == null) {
-                    dao.insertOperations(listOf(row))
-                } else {
-                    db.revisions().insert(
-                        RevisionRow(recordedAt = requireNotNull(entry.recordedAt).toEpochMilli(), cancelled = entry.cancelled, value = row),
-                    )
-                }
-            }
             store.prepareSyncOrigins(origins.family)
             store.saveCatalogOrigins(incoming.catalog)
-            store.saveOperationOrigins(outcome.allVersions)
-            store.storeSyncInbox(packet, incoming.versions, outcome)
+            saveSyncProjection(store, outcome)
+            store.storeSyncInbox(packet, incoming.versions, outcome, decoded.choices)
         }
     }
+
+    private suspend fun saveSyncProjection(store: SupportSQLiteDatabase, outcome: SyncProjection) {
+        for (entry in outcome.accepted) {
+            val row = entry.value.toRow()
+            if (entry.parent == null) {
+                dao.insertOperations(listOf(row))
+            } else {
+                db.revisions().insert(
+                    RevisionRow(recordedAt = requireNotNull(entry.recordedAt).toEpochMilli(), cancelled = entry.cancelled, value = row),
+                )
+            }
+        }
+        store.saveOperationOrigins(outcome.allVersions)
+        outcome.choices.forEach(store::saveSyncChoice)
+    }
+
+    suspend fun chooseSyncVersion(incomingId: String, expected: String, takeIncoming: Boolean): String =
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                val store = db.openHelper.writableDatabase
+                val origins = store.syncOrigins(identity.id)
+                val choices = store.syncChoices()
+                val packet = store.query(
+                    """SELECT b.payload FROM lan_sync_pending p JOIN lan_sync_packets b ON b.digest=p.packet
+                        WHERE p.version=? AND p.reason='conflict'""",
+                    arrayOf(incomingId),
+                ).use { rows ->
+                    require(rows.moveToFirst()) { "Конфликт уже изменился. Откройте список заново." }
+                    val bytes = rows.getBlob(0)
+                    try { decodeSyncPacket(bytes) } finally { bytes.fill(0) }
+                }
+                require(packet.book.sourceBook == origins.family) { "Пакет относится к другой книге." }
+                val entries = packet.book.versions.associateBy(CopyOperationVersion::version)
+                val remote = entries.getValue(incomingId)
+                val ledger = backupLedger()
+                val history = buildSourceHistory(identity.id, ledger, origins)
+                val current = history.lastOrNull { it.value.id == remote.value.id }
+                require(current != null && current.version == expected) { "Местная версия уже изменилась. Сравните записи заново." }
+                require(current.value.kind != OperationKind.Opening && remote.value.kind != OperationKind.Opening) {
+                    "Начальные остатки требуют ручной сверки."
+                }
+                requireOpenDates(ledger.periods, current.value.date, remote.value.date)
+                val selected = if (takeIncoming) remote else current
+                val merged = selected.copy(version = UUID.randomUUID().toString(), parent = current.version, recordedAt = Instant.now())
+                val (first, second) = listOf(current.version, remote.version).sorted()
+                val decision = SyncChoice(merged.version, merged.value.id, first, second)
+                val projection = mergeVersions(ledger, history, listOf(merged), choices, mapOf(merged.version to decision), emptySet())
+                require(projection.accepted.size == 1) { "Решение нарушает связи или ограничения журнала." }
+                saveSyncProjection(store, projection)
+                var parent: String? = incomingId
+                while (parent != null) {
+                    val knownParent = store.query(
+                        "SELECT 1 FROM lan_sync_pending WHERE version=? AND entity=?", arrayOf(parent, merged.value.id),
+                    ).use { it.moveToFirst() }
+                    if (!knownParent) break
+                    store.execSQL("UPDATE lan_sync_pending SET reason='resolved' WHERE version=?", arrayOf(parent))
+                    parent = entries.getValue(parent).parent
+                }
+                "Решение сохранено. Оно будет передано при следующем обмене."
+            }
+        }
 
     suspend fun pendingVersions(): List<PendingSyncEntry> = withContext(Dispatchers.IO) {
         db.withTransaction {
@@ -401,7 +459,11 @@ internal class BookSession(
         val packets = db.withTransaction {
             val store = db.openHelper.readableDatabase
             if (!store.hasSyncTable("lan_sync_packets")) return@withTransaction emptyList()
-            store.query("SELECT payload FROM lan_sync_packets ORDER BY rowid").use { rows ->
+            store.query(
+                """SELECT payload FROM lan_sync_packets b WHERE EXISTS (
+                    SELECT 1 FROM lan_sync_pending p WHERE p.packet=b.digest AND p.reason<>'resolved'
+                ) ORDER BY b.rowid""",
+            ).use { rows ->
                 buildList { while (rows.moveToNext()) add(rows.getBlob(0)) }
             }
         }
