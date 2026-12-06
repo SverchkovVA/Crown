@@ -65,6 +65,7 @@ from personal_finance.application.ocr_cards import (
     OcrHistoryPreview,
 )
 from personal_finance.application.ocr_review import OcrReviewDefaults, suggest_corrections
+from personal_finance.application.sync_preflight import describe_book_transfer
 from personal_finance.application.vault import VaultSession, create_vault, open_vault
 from personal_finance.domain.account_position import AccountPosition
 from personal_finance.domain.analysis_package import AnalysisPackage, serialize_analysis_package
@@ -145,7 +146,6 @@ from personal_finance.infrastructure.ocr.images import load_clipboard_image
 from personal_finance.infrastructure.ocr_preferences import LocalOcrPreferences
 from personal_finance.infrastructure.payment_reminder_preferences import PaymentReminderPreferences
 from personal_finance.infrastructure.recent_books import LocalRecentBooks
-from personal_finance.application.sync_preflight import describe_book_transfer
 from personal_finance.presentation.account_position import (
     AccountPositionDialog,
     AccountPositionOptions,
@@ -1801,14 +1801,15 @@ class MainWindow(QMainWindow):
                 lambda: self.restore_book(panel=self._welcome_forms),
             )
         )
-        backup_actions.addWidget(
+        backup_actions.addStretch()
+        layout.addLayout(backup_actions)
+        layout.addWidget(
             button(
                 "Подключить телефон",
                 lambda: self.root_stack.setCurrentWidget(self._welcome_pairing_page),
-            )
+            ),
+            alignment=Qt.AlignmentFlag.AlignLeft,
         )
-        backup_actions.addStretch()
-        layout.addLayout(backup_actions)
         layout.addWidget(label("Недавние книги", "brand"))
         self.recent_books_list = QListWidget()
         self.recent_books_list.setAccessibleName("Недавние книги на этом компьютере")
@@ -1942,7 +1943,9 @@ class MainWindow(QMainWindow):
         appearance_layout.addRow(label("Выбор сохраняется на этом ПК и не меняет книгу.", "muted"))
         self.settings_tabs.addTab(appearance, "Оформление")
         self.pairing_pane = PairingPane()
-        self.pairing_pane.add_book_review(self._inspect_book_transfer)
+        self.pairing_pane.add_book_review(
+            self._inspect_book_transfer, lambda: self.session.replica_id if self.session else None
+        )
         self.settings_tabs.addTab(self.pairing_pane, "Подключить телефон")
         layout.addWidget(self.settings_tabs, 1)
         self.close_book_button = button("Закрыть книгу", self.lock_book)

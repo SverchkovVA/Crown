@@ -1,11 +1,13 @@
 """Хранилище доверенных устройств, отдельное от финансовых книг."""
 
+import hashlib
 import json
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from uuid import UUID
 
 from cryptography.hazmat.primitives import serialization
 from filelock import FileLock
@@ -21,6 +23,7 @@ _LIMIT = 32
 class _TrustState:
     identity: HostIdentity
     peers: tuple[str, ...]
+    grants: frozenset[str] = frozenset()
 
 
 class TrustedDevices:
@@ -56,14 +59,30 @@ class TrustedDevices:
                 return
             if len(state.peers) >= _LIMIT:
                 raise ValueError("Достигнут предел сохранённых устройств")
-            self._write(_TrustState(state.identity, (*state.peers, peer)))
+            self._write(_TrustState(state.identity, (*state.peers, peer), state.grants))
 
     def forget(self, peer: str) -> None:
         with self._lock():
             state = self._read()
             if state and peer in state.peers:
                 peers = tuple(value for value in state.peers if value != peer)
-                self._write(_TrustState(state.identity, peers))
+                grants = frozenset(value for value in state.grants if not value.startswith(f"{peer}:"))
+                self._write(_TrustState(state.identity, peers, grants))
+
+    def allows_book(self, peer: str, replica_id: str) -> bool:
+        grant = _grant_key(peer, replica_id)
+        state = self._read()
+        return state is not None and peer in state.peers and grant in state.grants
+
+    def set_book_access(self, peer: str, replica_id: str, allowed: bool) -> None:
+        grant = _grant_key(peer, replica_id)
+        with self._lock():
+            state = self._read()
+            if state is None or peer not in state.peers:
+                raise ValueError("Телефон больше не сохранён")
+            grants = state.grants | {grant} if allowed else state.grants - {grant}
+            if grants != state.grants:
+                self._write(_TrustState(state.identity, state.peers, grants))
 
     def _read(self) -> _TrustState | None:
         try:
@@ -72,27 +91,38 @@ class TrustedDevices:
         except FileNotFoundError:
             return None
         raw = json.loads(protect_user_data(protected, decrypt=True))
-        if not isinstance(raw, dict) or set(raw) != {"version", "identity", "peers"}:
+        if not isinstance(raw, dict):
+            raise ValueError("Повреждено хранилище сопряжения")
+        version = raw.get("version")
+        expected = {"version", "identity", "peers"}
+        if version == 2:
+            expected.add("grants")
+        if version not in (1, 2) or set(raw) != expected:
             raise ValueError("Повреждено хранилище сопряжения")
         peers = raw["peers"]
         identity = raw["identity"]
         if (
-            raw["version"] != 1
-            or not isinstance(identity, str)
+            not isinstance(identity, str)
             or not isinstance(peers, list)
             or len(peers) > _LIMIT
             or any(not isinstance(peer, str) or _FINGERPRINT.fullmatch(peer) is None for peer in peers)
             or len(set(peers)) != len(peers)
         ):
             raise ValueError("Повреждено хранилище сопряжения")
-        return _TrustState(HostIdentity.read(identity.encode("ascii")), tuple(peers))
+        grants = raw.get("grants", [])
+        if not isinstance(grants, list) or not all(_valid_grant(value, peers) for value in grants):
+            raise ValueError("Повреждены разрешения книг")
+        return _TrustState(
+            HostIdentity.read(identity.encode("ascii")), tuple(peers), frozenset(grants)
+        )
 
     def _write(self, state: _TrustState) -> None:
         plaintext = json.dumps(
             {
-                "version": 1,
+                "version": 2,
                 "identity": state.identity.bundle(serialization.NoEncryption()).decode("ascii"),
                 "peers": state.peers,
+                "grants": sorted(state.grants),
             },
             separators=(",", ":"),
         ).encode("ascii")
@@ -108,3 +138,18 @@ class TrustedDevices:
             finally:
                 stream.close()
                 staged.unlink(missing_ok=True)
+
+
+def _grant_key(peer: str, replica_id: str) -> str:
+    replica = UUID(replica_id)
+    if _FINGERPRINT.fullmatch(peer) is None or str(replica) != replica_id:
+        raise ValueError("Недопустимая книга или телефон")
+    digest = hashlib.sha256(b"CROWN-LAN-BOOK\x01" + bytes.fromhex(peer) + replica.bytes)
+    return f"{peer}:{digest.hexdigest()}"
+
+
+def _valid_grant(value: object, peers: list[str]) -> bool:
+    if not isinstance(value, str):
+        return False
+    peer, delimiter, digest = value.partition(":")
+    return delimiter == ":" and peer in peers and _FINGERPRINT.fullmatch(digest) is not None

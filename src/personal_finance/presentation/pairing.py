@@ -3,8 +3,16 @@ from collections.abc import Callable
 
 import segno
 from PySide6.QtCore import Qt, QTimer, Slot
-from PySide6.QtGui import QHideEvent, QPixmap
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtGui import QHideEvent, QPixmap, QShowEvent
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from personal_finance.infrastructure.pairing.discovery import DiscoveryResponder
 from personal_finance.infrastructure.pairing.server import PairingPhase, PairingServer
@@ -16,6 +24,7 @@ class PairingPane(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self._registry = TrustedDevices()
+        self._source_replica: Callable[[], str | None] | None = None
         self._server: PairingServer | None = None
         self._discovery: DiscoveryResponder | None = None
         self._timer = QTimer(self)
@@ -28,6 +37,8 @@ class PairingPane(QWidget):
         self.start_button.clicked.connect(self._start)
         self.peer = QComboBox()
         self.peer.setAccessibleName("Сохранённый телефон")
+        self.peer.setPlaceholderText("Нет сохранённых телефонов")
+        self.peer.currentIndexChanged.connect(self._refresh_permission)
         self.check_button = QPushButton("Проверить связь")
         self.check_button.clicked.connect(self._check_peer)
         self.forget_button = QPushButton("Забыть устройство")
@@ -75,6 +86,9 @@ class PairingPane(QWidget):
         actions.addStretch()
         layout.addLayout(actions)
         self._book_layout = QVBoxLayout()
+        self._permission = QCheckBox("Разрешить доступ к этой книге")
+        self._permission.toggled.connect(self._set_permission)
+        self._permission.hide()
         self._book_review = QLabel()
         self._book_review.setWordWrap(True)
         self._book_review.hide()
@@ -83,7 +97,13 @@ class PairingPane(QWidget):
         self.reset()
         self._refresh_interfaces()
 
-    def add_book_review(self, action: Callable[[], None]) -> None:
+    def add_book_review(
+        self, action: Callable[[], None], source_replica: Callable[[], str | None]
+    ) -> None:
+        self._source_replica = source_replica
+        self._book_layout.addWidget(self._permission)
+        self._permission.show()
+        self._refresh_permission()
         button = QPushButton("Проверить состав книги")
         button.clicked.connect(action)
         self._book_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -92,6 +112,46 @@ class PairingPane(QWidget):
     def set_book_review(self, message: str) -> None:
         self._book_review.setText(message)
         self._book_review.setVisible(bool(message))
+
+    @Slot()
+    def _refresh_permission(self) -> None:
+        if self._source_replica is None:
+            return
+        peer = self.peer.currentData()
+        replica = self._source_replica()
+        available = self._server is None and isinstance(peer, str) and replica is not None
+        checked = False
+        if isinstance(peer, str) and replica is not None:
+            try:
+                checked = self._registry.allows_book(peer, replica)
+            except (OSError, ValueError):
+                available = False
+                self.status.setText("Не удалось прочитать разрешение для книги.")
+        blocked = self._permission.blockSignals(True)
+        self._permission.setChecked(checked)
+        self._permission.blockSignals(blocked)
+        self._permission.setEnabled(available)
+
+    @Slot(bool)
+    def _set_permission(self, allowed: bool) -> None:
+        if self._source_replica is None or self._server is not None:
+            return
+        replica = self._source_replica()
+        peer = self.peer.currentData()
+        if replica is None or not isinstance(peer, str):
+            self._refresh_permission()
+            return
+        try:
+            self._registry.set_book_access(peer, replica, allowed)
+        except (OSError, ValueError):
+            self._refresh_permission()
+            self.status.setText("Не удалось изменить доступ к открытой книге.")
+            return
+        self.status.setText(
+            "Разрешение для открытой книги сохранено."
+            if allowed
+            else "Доступ выбранного телефона к открытой книге отозван."
+        )
 
     @Slot()
     def _refresh_interfaces(self) -> None:
@@ -149,6 +209,7 @@ class PairingPane(QWidget):
         self.peer.setEnabled(ready)
         self.check_button.setEnabled(ready and self.interface.count() > 0)
         self.forget_button.setEnabled(ready)
+        self._refresh_permission()
 
     def _open_connection(self, known_peer: str | None) -> None:
         address = self.interface.currentData()
@@ -185,6 +246,7 @@ class PairingPane(QWidget):
         self.check_button.setEnabled(False)
         self.peer.setEnabled(False)
         self.forget_button.setEnabled(False)
+        self._permission.setEnabled(False)
         self.interface.setEnabled(False)
         self.refresh_button.setEnabled(False)
         self._timer.start(250)
@@ -261,6 +323,10 @@ class PairingPane(QWidget):
                     PairingPhase.INTERRUPTED: "Подключение прервано. Попробуйте ещё раз.",
                 }[status.phase]
             )
+
+    def showEvent(self, event: QShowEvent) -> None:
+        self._refresh_devices()
+        super().showEvent(event)
 
     def hideEvent(self, event: QHideEvent) -> None:
         self.set_book_review("")

@@ -1,8 +1,11 @@
 import hashlib
 import socket
 import ssl
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -21,6 +24,7 @@ from personal_finance.infrastructure.pairing.protocol import (
     VERIFY,
 )
 from personal_finance.infrastructure.pairing.server import PairingPhase, PairingServer
+from personal_finance.infrastructure.pairing.trusted_devices import TrustedDevices
 
 
 class MemoryRegistry:
@@ -190,6 +194,29 @@ def test_only_selected_saved_key_can_reconnect(
     registry.peers.clear()
     with pytest.raises(ValueError):
         PairingServer("127.0.0.1", registry, known_peer=selected)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Требуется DPAPI Windows")
+def test_book_grant_survives_reopen_and_stays_with_replica_and_peer(tmp_path: Path) -> None:
+    path = tmp_path / "devices.bin"
+    registry = TrustedDevices(path)
+    original_identity = registry.identity().fingerprint
+    phone, second = "a" * 64, "b" * 64
+    replica, other_replica = str(uuid4()), str(uuid4())
+    registry.remember(phone)
+    registry.remember(second)
+    registry.set_book_access(phone, replica, True)
+
+    reopened = TrustedDevices(path)
+    assert reopened.identity().fingerprint == original_identity
+    assert reopened.allows_book(phone, replica)
+    assert not reopened.allows_book(phone, other_replica)
+    assert not reopened.allows_book(second, replica)
+
+    reopened.forget(phone)
+    reopened.remember(phone)
+    assert not reopened.allows_book(phone, replica)
+    assert reopened.list() == (second, phone)
 
 
 def test_idle_invitation_expires(
