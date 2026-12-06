@@ -1,5 +1,6 @@
 package ru.crown.finance.pairing
 
+import ru.crown.finance.ledger.BookSyncSnapshot
 import ru.crown.finance.ledger.BookCopy
 import ru.crown.finance.ledger.MAX_BOOK_COPY_BYTES
 import java.io.Closeable
@@ -11,6 +12,7 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.UUID
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
@@ -106,6 +108,39 @@ internal class PairingConnection(private val computer: PairedComputer) : Closeab
         outgoing.writeInt(payload.size)
         outgoing.write(payload)
         if (read.read() != 'A'.code) throw IOException("Компьютер не подтвердил сохранение книги.")
+    }
+
+    suspend fun exchangeVersions(
+        snapshot: BookSyncSnapshot, allowed: () -> Boolean, merge: suspend (ByteArray) -> String,
+    ): String {
+        open()
+        val hello = "CROWN-LAN".toByteArray(Charsets.US_ASCII)
+        secure.outputStream.write(hello + 6.toByte())
+        authenticate(register = false)
+        val remote = UUID(read.readLong(), read.readLong()).toString()
+        val outgoing = DataOutputStream(secure.outputStream)
+        if (remote != snapshot.family || !allowed()) {
+            outgoing.write('N'.code)
+            throw IllegalArgumentException("На устройствах открыты разные книги или доступ отозван.")
+        }
+        secure.soTimeout = 110_000
+        outgoing.write('Y'.code)
+        val size = read.readInt()
+        require(size in 1..MAX_BOOK_COPY_BYTES)
+        val bytes = ByteArray(size)
+        val result = try {
+            read.readFully(bytes)
+            require(allowed()) { "Доступ компьютера к книге отозван." }
+            merge(bytes)
+        } finally {
+            bytes.fill(0)
+        }
+        outgoing.write('A'.code)
+        require(allowed()) { "Доступ компьютера к книге отозван." }
+        outgoing.writeInt(snapshot.payload.size)
+        outgoing.write(snapshot.payload)
+        if (read.read() != 'A'.code) throw IOException("Windows не подтвердила приём версий.")
+        return result
     }
 
     fun confirmBookSaved() {

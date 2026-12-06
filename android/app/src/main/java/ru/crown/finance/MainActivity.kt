@@ -31,6 +31,9 @@ import kotlinx.coroutines.launch
 import ru.crown.finance.ledger.BookLocations
 import ru.crown.finance.ledger.BookRepository
 import ru.crown.finance.ledger.BookSession
+import ru.crown.finance.ledger.BookSyncSnapshot
+import ru.crown.finance.ledger.PendingSyncEntry
+import ru.crown.finance.ui.BookSyncActions
 import ru.crown.finance.ledger.CredentialKind
 import ru.crown.finance.ledger.DemoRepository
 import ru.crown.finance.ledger.LedgerSnapshot
@@ -164,6 +167,48 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
             error("Книга закрыта.")
         }
         return book.identity.name to snapshot
+    }
+
+    suspend fun prepareSync(bookId: String): BookSyncSnapshot {
+        val book = checkNotNull(session)
+        check(book.identity.id == bookId)
+        val snapshot = book.syncSnapshot()
+        if (session !== book) {
+            snapshot.payload.fill(0)
+            error("Книга закрыта.")
+        }
+        return snapshot
+    }
+
+    suspend fun receiveSync(bookId: String, data: ByteArray): String {
+        val book = checkNotNull(session)
+        check(book.identity.id == bookId)
+        val summary = book.receiveVersions(data)
+        refreshSyncedBook(book)
+        return summary.message()
+    }
+
+    suspend fun inspectPendingSync(bookId: String): List<PendingSyncEntry> {
+        val book = checkNotNull(session)
+        check(book.identity.id == bookId)
+        return book.pendingVersions().takeIf { session === book }.orEmpty()
+    }
+
+    suspend fun retrySync(bookId: String): String {
+        val book = checkNotNull(session)
+        check(book.identity.id == bookId)
+        val summary = book.retryVersions()
+        refreshSyncedBook(book)
+        return summary.message()
+    }
+
+    private suspend fun refreshSyncedBook(book: BookSession) = withContext(Dispatchers.Main) {
+        val current = mutableState.value as? Workspace.Book ?: return@withContext
+        if (session !== book) return@withContext
+        val snapshot = book.snapshot(current.snapshot.month, current.snapshot.currency)
+        if (session === book && mutableState.value === current) {
+            mutableState.value = current.copy(snapshot = snapshot)
+        }
     }
 
     fun chooseBook(number: Int?) {
@@ -893,6 +938,9 @@ class MainActivity : ComponentActivity() {
                                     transferPreflight = workspace.transferPreflight,
                                     pairingBookId = workspace.pairingBookId.takeIf { pairComputer != null },
                                     copyForWindows = if (pairComputer == null) null else model::copyForWindows,
+                                    syncActions = if (pairComputer == null) null else BookSyncActions(
+                                        model::prepareSync, model::receiveSync, model::retrySync, model::inspectPendingSync,
+                                    ),
                                     selectCurrency = model::selectCurrency,
                                     chooseImage = (::openImage).takeIf { imageRecognitionAvailable() && workspace.snapshot.currency == MoneyCurrency.RUB },
                                     saveInvestment = model::saveInvestment,

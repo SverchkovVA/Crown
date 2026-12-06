@@ -305,12 +305,80 @@ internal class BookSession(
     }
 
     suspend fun copyForWindows(): ByteArray = withContext(Dispatchers.IO) {
-        val ledger = db.withTransaction {
-            val sections = unsupportedTransferSections(db.openHelper.readableDatabase)
-            require(sections.isEmpty()) { "Перенос пока не поддерживает: ${sections.sorted().joinToString()}." }
-            backupLedger()
+        db.withTransaction {
+            val store = db.openHelper.readableDatabase
+            val sections = unsupportedTransferSections(store)
+            require(sections.isEmpty()) { "Перенос пока не поддерживает: " + sections.sorted().joinToString() + "." }
+            encodeBookForWindows(identity.id, backupLedger(), store.syncOrigins(identity.id))
         }
-        encodeBookForWindows(identity.id, ledger)
+    }
+
+    suspend fun syncSnapshot(): BookSyncSnapshot = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val origins = db.openHelper.readableDatabase.syncOrigins(identity.id)
+            BookSyncSnapshot(origins.family, encodeBookForWindows(identity.id, backupLedger(), origins))
+        }
+    }
+
+    suspend fun receiveVersions(packet: ByteArray): SyncOutcome = withContext(Dispatchers.IO) {
+        val incoming = BookCopy.read(packet)
+        db.withTransaction {
+            val store = db.openHelper.writableDatabase
+            val origins = store.syncOrigins(identity.id)
+            require(incoming.sourceBook == origins.family) { "На устройствах открыты разные книги." }
+            val local = backupLedger()
+            val combined = syncCatalog(identity.id, origins, local, incoming)
+            val history = buildSourceHistory(identity.id, local, origins)
+            val outcome = mergeVersions(combined, history, incoming.versions)
+            for (bank in combined.banks.drop(local.banks.size)) db.banks().insert(bank)
+            dao.insertAccounts(combined.accounts.drop(local.accounts.size).mapIndexed { index, account ->
+                AccountRow(account.id, account.name, local.accounts.size + index, account.bankId, account.kind.wireName, account.currency.name)
+            })
+            for (category in combined.categories.drop(local.categories.size)) db.categories().insert(category.toRow())
+            for (entry in outcome.accepted) {
+                val row = entry.value.toRow()
+                if (entry.parent == null) {
+                    dao.insertOperations(listOf(row))
+                } else {
+                    db.revisions().insert(
+                        RevisionRow(recordedAt = requireNotNull(entry.recordedAt).toEpochMilli(), cancelled = entry.cancelled, value = row),
+                    )
+                }
+            }
+            store.prepareSyncOrigins(origins.family)
+            store.saveCatalogOrigins(incoming.catalog)
+            store.saveOperationOrigins(outcome.allVersions)
+            store.storeSyncInbox(packet, incoming.versions, outcome)
+        }
+    }
+
+    suspend fun pendingVersions(): List<PendingSyncEntry> = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val store = db.openHelper.readableDatabase
+            val ledger = backupLedger()
+            val history = buildSourceHistory(identity.id, ledger, store.syncOrigins(identity.id))
+            store.inspectSyncInbox(ledger, history)
+        }
+    }
+
+    suspend fun retryVersions(): SyncOutcome = withContext(Dispatchers.IO) {
+        val packets = db.withTransaction {
+            val store = db.openHelper.readableDatabase
+            if (!store.hasSyncTable("lan_sync_packets")) return@withTransaction emptyList()
+            store.query("SELECT payload FROM lan_sync_packets ORDER BY rowid").use { rows ->
+                buildList { while (rows.moveToNext()) add(rows.getBlob(0)) }
+            }
+        }
+        try {
+            var result = SyncOutcome(0, 0, emptyMap())
+            for (packet in packets) {
+                val next = receiveVersions(packet)
+                result = SyncOutcome(result.applied + next.applied, result.known + next.known, next.waiting)
+            }
+            result
+        } finally {
+            packets.forEach { it.fill(0) }
+        }
     }
 
     suspend fun update(month: YearMonth, currency: MoneyCurrency = MoneyCurrency.RUB, change: suspend () -> Unit): LedgerSnapshot = db.withTransaction {

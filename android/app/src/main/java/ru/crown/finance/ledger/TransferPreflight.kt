@@ -5,6 +5,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 private val baseTables = setOf(
     "android_metadata", "book_identity", "catalog_events", "ledger_accounts",
     "ledger_banks", "ledger_categories", "ledger_operations", "ledger_revisions",
+    "lan_book_origin", "lan_catalog_origin", "lan_operation_origin",
     "room_master_table", "room_table_modification_log", "sqlite_sequence",
 )
 
@@ -17,6 +18,7 @@ private val extraSections = mapOf(
     "deposit_" to "Вклады",
     "filter_" to "Сохранённые фильтры",
     "investment_" to "Инвестиции",
+    "lan_sync_" to "Отложенные изменения синхронизации",
     "planning_" to "Бюджеты, цели и календари",
     "statement_receipts" to "История импорта",
     "tag_" to "Теги операций",

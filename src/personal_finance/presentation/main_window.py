@@ -66,7 +66,10 @@ from personal_finance.application.ocr_cards import (
 )
 from personal_finance.application.ocr_review import OcrReviewDefaults, suggest_corrections
 from personal_finance.application.book_restore import restore_book_copy
-from personal_finance.application.book_transfer import snapshot_for_android
+from personal_finance.application.book_sync import (
+    PendingSyncReview, SyncSummary, inspect_pending_versions, receive_versions, retry_pending_versions,
+)
+from personal_finance.application.book_transfer import SIGNATURE, snapshot_for_android
 from personal_finance.application.sync_preflight import describe_book_transfer
 from personal_finance.application.vault import VaultSession, create_vault, open_vault
 from personal_finance.domain.account_position import AccountPosition
@@ -284,6 +287,7 @@ def accept_named_form(dialog: QDialog, field: QLineEdit) -> None:
 
 class MainWindow(QMainWindow):
     _received_book_code = Signal(str)
+    _received_versions = Signal(object)
 
     def __init__(
         self,
@@ -435,6 +439,7 @@ class MainWindow(QMainWindow):
         self.welcome_pairing = PairingPane()
         self.welcome_pairing.add_book_receive(self._prepare_book_receive)
         self._received_book_code.connect(self._show_received_book_code)
+        self._received_versions.connect(self._refresh_sync_book)
         welcome_pairing.addWidget(self.welcome_pairing, 1)
         self.root_stack.addWidget(self._welcome_pairing_page)
         self._themes.apply()
@@ -1953,6 +1958,9 @@ class MainWindow(QMainWindow):
             self._inspect_book_transfer,
             lambda: self.session.replica_id if self.session else None,
             self._offer_book_transfer,
+            self._offer_book_sync,
+            self._retry_book_sync,
+            self._view_pending_sync,
         )
         self.settings_tabs.addTab(self.pairing_pane, "Подключить телефон")
         layout.addWidget(self.settings_tabs, 1)
@@ -1988,6 +1996,71 @@ class MainWindow(QMainWindow):
                 payload[:] = bytes(len(payload))
 
         self._job(lambda: snapshot_for_android(session), ready, "Подготовка копии для телефона…")
+
+    @Slot()
+    def _offer_book_sync(self) -> None:
+        session = self.session
+        if session is None:
+            return
+
+        def merge(payload: bytearray) -> str:
+            result = receive_versions(session, payload)
+            self._received_versions.emit(session)
+            return result.message()
+
+        def ready(payload: bytearray) -> None:
+            if self.session is session:
+                family = bytes(payload[len(SIGNATURE):len(SIGNATURE) + 16])
+                self.pairing_pane.offer_sync(family, payload, session.replica_id, merge)
+            else:
+                payload[:] = bytes(len(payload))
+
+        self._job(lambda: snapshot_for_android(session, synchronizing=True), ready, "Подготовка версий книги…")
+
+    @Slot()
+    def _retry_book_sync(self) -> None:
+        session = self.session
+        if session is None:
+            return
+
+        def ready(result: SyncSummary) -> None:
+            if self.session is session:
+                self.refresh()
+                self.pairing_pane.set_book_review(result.message())
+
+        self._job(lambda: retry_pending_versions(session), ready, "Обработка отложенных версий…")
+
+    @Slot()
+    def _view_pending_sync(self) -> None:
+        session = self.session
+        if session is None:
+            return
+
+        def describe(operation: Operation | None) -> str:
+            if operation is None:
+                return "Операции ещё нет"
+            draft = operation.draft
+            label = "Отменена" if operation.is_deleted else OPERATION_LABELS[draft.kind]
+            parts = (draft.occurred_on.strftime("%d.%m.%Y"), label, format_money(draft.amount), draft.note)
+            return " · ".join(part for part in parts if part)
+
+        def ready(entries: list[PendingSyncReview]) -> None:
+            if self.session is not session:
+                return
+            blocks = [
+                f"{item.reason.capitalize()}\n"
+                f"В этой книге · {describe(item.local)}\n"
+                f"С другого устройства · {describe(item.incoming)}"
+                for item in entries
+            ]
+            self.pairing_pane.set_pending_review("\n\n".join(blocks) or "Отложенных изменений нет.")
+
+        self._job(lambda: inspect_pending_versions(session), ready, "Чтение отложенных версий…")
+
+    @Slot(object)
+    def _refresh_sync_book(self, session: object) -> None:
+        if self.session is session:
+            self.refresh()
 
     @Slot()
     def _prepare_book_receive(self) -> None:
@@ -3761,6 +3834,7 @@ class MainWindow(QMainWindow):
         self.welcome_pairing.reset()
         self.pairing_pane.reset()
         self.pairing_pane.set_book_review("")
+        self.pairing_pane.set_pending_review("")
         self._idle_lock_timer.stop()
         self._calendar_reminders.clear()
         self._clear_action_panels()

@@ -57,7 +57,7 @@ class _BookWriter:
         self.write(pack(">q", value))
 
 
-def snapshot_for_android(session: VaultSession) -> bytearray:
+def snapshot_for_android(session: VaultSession, *, synchronizing: bool = False) -> bytearray:
     """Снимок в памяти. Вызывающая сторона обязана очистить буфер по завершении."""
     with session.mutex:
         session.ensure_open()
@@ -68,12 +68,13 @@ def snapshot_for_android(session: VaultSession) -> bytearray:
             if inspection is None:
                 raise ValidationError("В открытой книге нет финансового журнала для переноса.")
             _, version_count, sections = inspection
-            if sections:
+            if sections and not synchronizing:
                 raise ValidationError("Перенос пока не поддерживает: " + ", ".join(sorted(sections)))
             session.check_integrity()
             writer = _BookWriter()
             try:
-                writer.identifier(session.book_id)
+                identifier = shared_book_id(connection, session.book_id)
+                writer.identifier(identifier)
                 writer.string(session.name, 100)
                 _write_catalog(writer, connection, session.book_id)
                 writer.count(version_count)
@@ -82,6 +83,15 @@ def snapshot_for_android(session: VaultSession) -> bytearray:
             except BaseException:
                 writer.data[:] = bytes(len(writer.data))
                 raise
+
+
+def shared_book_id(connection: Connection, local_id: str) -> str:
+    table = connection.exec_driver_sql(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lan_book_origin'"
+    ).first()
+    if table is None:
+        return local_id
+    return str(connection.exec_driver_sql("SELECT source_book FROM lan_book_origin").scalar_one())
 
 
 def _write_catalog(writer: _BookWriter, connection: Connection, book_id: str) -> None:

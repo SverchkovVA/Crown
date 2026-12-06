@@ -1,0 +1,287 @@
+package ru.crown.finance.ledger
+
+import androidx.sqlite.db.SupportSQLiteDatabase
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.YearMonth
+
+internal data class SyncVersionOrigin(
+    val version: String, val parent: String?, val refund: String?, val recordedAt: Instant?,
+)
+
+internal data class SyncOrigins(
+    val family: String,
+    val catalog: Map<CatalogKey, String> = emptyMap(),
+    val versions: Map<Pair<String, Int>, SyncVersionOrigin> = emptyMap(),
+)
+
+internal data class SyncOutcome(val applied: Int, val known: Int, val waiting: Map<String, Int>) {
+    fun message(): String {
+        val reasons = mapOf(
+            "conflict" to "конфликты версий", "closed" to "закрытые периоды",
+            "dependency" to "ожидание связанных версий", "validation" to "ограничения журнала",
+        )
+        val summary = "Принято версий: $applied. Уже есть: $known."
+        if (waiting.isEmpty()) return summary
+        return "$summary Ожидают решения: " +
+            waiting.entries.joinToString { (key, value) -> reasons.getValue(key) + " · $value" } + "."
+    }
+}
+
+internal fun SupportSQLiteDatabase.hasSyncTable(name: String): Boolean =
+    query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", arrayOf(name)).use { it.moveToFirst() }
+
+internal fun SupportSQLiteDatabase.syncOrigins(local: String): SyncOrigins {
+    if (!hasSyncTable("lan_book_origin")) return SyncOrigins(local)
+    val family = query("SELECT source_book FROM lan_book_origin").use {
+        check(it.moveToFirst())
+        it.getString(0)
+    }
+    val catalog = query("SELECT entity_type,entity_id,source_version FROM lan_catalog_origin").use { rows ->
+        buildMap {
+            while (rows.moveToNext()) {
+                put(CatalogKey(CatalogType.fromWire(rows.getString(0)), rows.getString(1)), rows.getString(2))
+            }
+        }
+    }
+    val versions = query(
+        "SELECT entity_id,ordinal,source_version,source_parent,refund_version,recorded_at FROM lan_operation_origin",
+    ).use { rows ->
+        buildMap {
+            while (rows.moveToNext()) {
+                put(
+                    rows.getString(0) to rows.getInt(1),
+                    SyncVersionOrigin(
+                        rows.getString(2), rows.getString(3), rows.getString(4),
+                        rows.getString(5).takeIf(String::isNotEmpty)?.let(Instant::parse),
+                    ),
+                )
+            }
+        }
+    }
+    return SyncOrigins(family, catalog, versions)
+}
+
+internal fun SupportSQLiteDatabase.prepareSyncOrigins(family: String) {
+    execSQL("CREATE TABLE IF NOT EXISTS lan_book_origin (source_book TEXT PRIMARY KEY NOT NULL)")
+    execSQL(
+        """CREATE TABLE IF NOT EXISTS lan_catalog_origin (
+            source_version TEXT PRIMARY KEY NOT NULL,
+            entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, UNIQUE(entity_type, entity_id)
+        )""",
+    )
+    execSQL(
+        """CREATE TABLE IF NOT EXISTS lan_operation_origin (
+            source_version TEXT PRIMARY KEY NOT NULL, source_parent TEXT,
+            refund_version TEXT, recorded_at TEXT NOT NULL, entity_id TEXT NOT NULL,
+            ordinal INTEGER NOT NULL, UNIQUE(entity_id, ordinal),
+            FOREIGN KEY(entity_id) REFERENCES ledger_operations(id),
+            FOREIGN KEY(source_parent) REFERENCES lan_operation_origin(source_version),
+            FOREIGN KEY(refund_version) REFERENCES lan_operation_origin(source_version)
+        )""",
+    )
+    execSQL("INSERT OR IGNORE INTO lan_book_origin (source_book) VALUES (?)", arrayOf(family))
+}
+
+internal fun SupportSQLiteDatabase.saveCatalogOrigins(entries: List<CopyCatalogVersion>) {
+    for (entry in entries) {
+        execSQL(
+            "INSERT OR IGNORE INTO lan_catalog_origin (source_version, entity_type, entity_id) VALUES (?, ?, ?)",
+            arrayOf(entry.version, entry.type.wire, entry.entity),
+        )
+    }
+}
+
+internal fun SupportSQLiteDatabase.saveOperationOrigins(entries: List<CopyOperationVersion>) {
+    val ordinals = mutableMapOf<String, Int>()
+    for (entry in entries) {
+        val id = entry.value.id
+        val ordinal = ordinals.getOrDefault(id, 0)
+        ordinals[id] = ordinal + 1
+        execSQL(
+            """INSERT OR IGNORE INTO lan_operation_origin
+                (source_version, source_parent, refund_version, recorded_at, entity_id, ordinal)
+                VALUES (?, ?, ?, ?, ?, ?)""",
+            arrayOf<Any?>(entry.version, entry.parent, entry.refundVersion, entry.recordedAt?.toString().orEmpty(), id, ordinal),
+        )
+    }
+}
+
+internal data class PendingSyncEntry(
+    val reason: String,
+    val incoming: CopyOperationVersion,
+    val local: CopyOperationVersion?,
+    val incomingCurrency: MoneyCurrency,
+    val localCurrency: MoneyCurrency?,
+)
+
+internal fun SupportSQLiteDatabase.inspectSyncInbox(
+    ledger: BackupLedger, history: List<CopyOperationVersion>,
+): List<PendingSyncEntry> {
+    if (!hasSyncTable("lan_sync_pending")) return emptyList()
+    val local = history.associateBy { it.value.id }
+    val localCurrencies = ledger.accounts.associate { it.id to it.currency }
+    val packets = mutableMapOf<String, Pair<Map<String, CopyOperationVersion>, Map<String, MoneyCurrency>>>()
+    return query("SELECT version,entity,reason,packet FROM lan_sync_pending ORDER BY packet,entity").use { rows ->
+        buildList {
+            while (rows.moveToNext()) {
+                val packet = rows.getString(3)
+                val (versions, currencies) = packets.getOrPut(packet) {
+                    query("SELECT payload FROM lan_sync_packets WHERE digest=?", arrayOf(packet)).use {
+                        check(it.moveToFirst())
+                        val bytes = it.getBlob(0)
+                        try {
+                            val copy = BookCopy.read(bytes)
+                            copy.versions.associateBy(CopyOperationVersion::version) to
+                                copy.ledger.accounts.associate { account -> account.id to account.currency }
+                        } finally {
+                            bytes.fill(0)
+                        }
+                    }
+                }
+                val remote = versions.getValue(rows.getString(0))
+                val current = local[rows.getString(1)]
+                add(PendingSyncEntry(
+                    rows.getString(2), remote, current, currencies.getValue(remote.value.accountId),
+                    current?.let { localCurrencies.getValue(it.value.accountId) },
+                ))
+            }
+        }
+    }
+}
+
+internal data class BookSyncSnapshot(val family: String, val payload: ByteArray)
+
+internal fun syncCatalog(
+    bookId: String, origins: SyncOrigins, local: BackupLedger, incoming: BookCopy,
+): BackupLedger {
+    require(local.catalogEvents.all { it.created }) { "В книге есть история изменений справочников." }
+    val books = incoming.ledger
+    val known = mutableMapOf<CatalogKey, Any>()
+    for (bank in local.banks) known[CatalogKey(CatalogType.Bank, bank.id)] = bank
+    for (account in local.accounts) known[CatalogKey(CatalogType.Account, account.id)] = account
+    for (category in local.categories) known[CatalogKey(CatalogType.Category, category.id)] = category
+    val data = mutableMapOf<CatalogKey, Any>()
+    for (bank in books.banks) data[CatalogKey(CatalogType.Bank, bank.id)] = bank
+    for (account in books.accounts) data[CatalogKey(CatalogType.Account, account.id)] = account
+    for (category in books.categories) data[CatalogKey(CatalogType.Category, category.id)] = category
+    for (entry in incoming.catalog) {
+        val key = CatalogKey(entry.type, entry.entity)
+        val current = known[key] ?: continue
+        require(current == data[key] && catalogVersion(bookId, entry.type, entry.entity, origins) == entry.version) {
+            "Версии справочника в открытых копиях различаются."
+        }
+    }
+    val added = data.filterKeys { it !in known }.values
+    return local.copy(
+        banks = local.banks + added.filterIsInstance<Bank>(),
+        accounts = local.accounts + added.filterIsInstance<Account>(),
+        categories = local.categories + added.filterIsInstance<Category>(),
+    ).also(BackupLedger::validate)
+}
+
+internal data class SyncProjection(
+    val accepted: List<CopyOperationVersion>,
+    val allVersions: List<CopyOperationVersion>,
+    val known: Int,
+    val waiting: List<Pair<CopyOperationVersion, String>>,
+)
+
+internal fun mergeVersions(
+    local: BackupLedger,
+    history: List<CopyOperationVersion>,
+    incoming: List<CopyOperationVersion>,
+): SyncProjection {
+    var ledger = local
+    val known = history.associateByTo(mutableMapOf(), CopyOperationVersion::version)
+    val heads = history.associateByTo(mutableMapOf()) { it.value.id }
+    val versions = history.toMutableList()
+    val accepted = mutableListOf<CopyOperationVersion>()
+    val waiting = mutableListOf<Pair<CopyOperationVersion, String>>()
+    val closed = closedMonths(local.periods)
+    var duplicate = 0
+
+    for (entry in incoming) {
+        val previous = known[entry.version]
+        if (previous != null) {
+            require(previous.contentHash() == entry.contentHash()) { "Повторная версия содержит другие данные." }
+            duplicate++
+            continue
+        }
+        val head = heads[entry.value.id]
+        val reason = when {
+            entry.parent != null && entry.parent !in known -> "dependency"
+            entry.parent != head?.version -> "conflict"
+            entry.refundVersion != null && entry.refundVersion !in known -> "dependency"
+            YearMonth.from(entry.value.date) in closed -> "closed"
+            head != null && YearMonth.from(head.value.date) in closed -> "closed"
+            else -> null
+        }
+        if (reason != null) {
+            waiting += entry to reason
+            continue
+        }
+        val candidate = if (head == null) {
+            ledger.copy(operations = ledger.operations + entry.value)
+        } else {
+            ledger.copy(revisions = ledger.revisions + Revision(entry.value, requireNotNull(entry.recordedAt), entry.cancelled))
+        }
+        try {
+            candidate.validate()
+        } catch (_: IllegalArgumentException) {
+            waiting += entry to "validation"
+            continue
+        } catch (_: ArithmeticException) {
+            waiting += entry to "validation"
+            continue
+        }
+        ledger = candidate
+        accepted += entry
+        versions += entry
+        known[entry.version] = entry
+        heads[entry.value.id] = entry
+    }
+    return SyncProjection(accepted, versions, duplicate, waiting)
+}
+
+private fun CopyOperationVersion.contentHash(): String =
+    hash(listOf(value.fingerprint(), parent.orEmpty(), refundVersion.orEmpty(), cancelled.toString()).joinToString("/").toByteArray())
+
+private fun hash(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+internal fun SupportSQLiteDatabase.storeSyncInbox(
+    packet: ByteArray, incoming: List<CopyOperationVersion>, outcome: SyncProjection,
+): SyncOutcome {
+    execSQL("CREATE TABLE IF NOT EXISTS lan_sync_packets (digest TEXT PRIMARY KEY NOT NULL,payload BLOB NOT NULL)")
+    execSQL(
+        """CREATE TABLE IF NOT EXISTS lan_sync_pending (
+            version TEXT PRIMARY KEY NOT NULL, entity TEXT NOT NULL, content_hash TEXT NOT NULL,
+            packet TEXT NOT NULL REFERENCES lan_sync_packets(digest), reason TEXT NOT NULL
+        )""",
+    )
+    val waiting = outcome.waiting.associate { (entry, reason) -> entry.version to reason }
+    val digest = hash(packet)
+    if (waiting.isNotEmpty()) execSQL("INSERT OR IGNORE INTO lan_sync_packets VALUES (?,?)", arrayOf(digest, packet))
+    for (entry in incoming) {
+        val content = entry.contentHash()
+        query(
+            "SELECT content_hash FROM lan_sync_pending WHERE version=?", arrayOf(entry.version),
+        ).use { row ->
+            require(!row.moveToFirst() || row.getString(0) == content) { "Повторная версия содержит другие данные." }
+        }
+        val reason = waiting[entry.version]
+        if (reason == null) {
+            execSQL("DELETE FROM lan_sync_pending WHERE version=?", arrayOf(entry.version))
+        } else {
+            execSQL("INSERT OR IGNORE INTO lan_sync_pending VALUES (?,?,?,?,?)",
+                arrayOf(entry.version, entry.value.id, content, digest, reason))
+            execSQL("UPDATE lan_sync_pending SET reason=? WHERE version=?", arrayOf(reason, entry.version))
+        }
+    }
+    execSQL("DELETE FROM lan_sync_packets WHERE NOT EXISTS (SELECT 1 FROM lan_sync_pending WHERE packet=digest)")
+    val counts = query("SELECT reason,COUNT(*) FROM lan_sync_pending GROUP BY reason ORDER BY reason").use { rows ->
+        buildMap { while (rows.moveToNext()) put(rows.getString(0), rows.getInt(1)) }
+    }
+    return SyncOutcome(outcome.accepted.size, outcome.known, counts)
+}

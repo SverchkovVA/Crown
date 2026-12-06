@@ -26,10 +26,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.crown.finance.ui.FormError
+import ru.crown.finance.ui.BookSyncActions
+import ru.crown.finance.ui.money
+import ru.crown.finance.ledger.CopyOperationVersion
+import ru.crown.finance.ledger.MoneyCurrency
+import ru.crown.finance.ledger.OperationKind
+import ru.crown.finance.ledger.PendingSyncEntry
 
 @Composable
 internal fun BookPairingPermissions(
     bookId: String, enabled: Boolean, copyForWindows: (suspend (String) -> Pair<String, ByteArray>)?,
+    syncActions: BookSyncActions?,
 ) {
     val context = LocalContext.current.applicationContext
     val registry = remember(context) { TrustedComputers(context) }
@@ -40,7 +47,9 @@ internal fun BookPairingPermissions(
     var selected by remember(bookId) { mutableStateOf<PairedComputer?>(null) }
     var address by remember(bookId) { mutableStateOf("") }
     var sending by remember(bookId) { mutableStateOf(false) }
-    var sent by remember(bookId) { mutableStateOf(false) }
+    var result by remember(bookId) { mutableStateOf<String?>(null) }
+    var pending by remember(bookId) { mutableStateOf<List<PendingSyncEntry>?>(null) }
+    var position by remember(bookId) { mutableStateOf(0) }
     val active = remember(bookId) { java.util.concurrent.atomic.AtomicReference<PairingConnection?>() }
     DisposableEffect(active) { onDispose { active.getAndSet(null)?.close() } }
 
@@ -91,10 +100,10 @@ internal fun BookPairingPermissions(
                         selected = computer
                         address = ""
                         error = null
-                        sent = false
+                        result = null
                     },
                     enabled = enabled && !writing && !sending,
-                ) { Text("Отправить копию · $label") }
+                ) { Text("Обмен с компьютером · $label") }
             }
         }
     }
@@ -105,52 +114,135 @@ internal fun BookPairingPermissions(
             enabled = !sending, singleLine = true,
             supportingText = { Text("Оставьте поле пустым для поиска по локальной сети.") },
         )
+        fun start(syncing: Boolean) {
+            sending = true
+            error = null
+            result = null
+            val endpoint = address.trim()
+            scope.launch {
+                val actions = if (syncing) checkNotNull(syncActions) else null
+                try {
+                    val snapshot = actions?.prepare?.invoke(bookId)
+                    val copy = if (snapshot == null) copyForWindows(bookId) else null
+                    val payload = snapshot?.payload ?: checkNotNull(copy).second
+                    try {
+                        result = withContext(Dispatchers.IO) {
+                            fun allowed() = registry.permissions(bookId).any { (computer, allowed) ->
+                                computer.pin == target.pin && allowed
+                            }
+                            val found = endpoint.ifEmpty {
+                                findComputer(target) ?: target.addressText()
+                            }
+                            val desktop = PairedComputer.parse(found + ":" + target.pin)
+                            check(allowed())
+                            PairingConnection(desktop).use { link ->
+                                active.set(link)
+                                try {
+                                    if (snapshot != null && actions != null) {
+                                        link.exchangeVersions(snapshot, ::allowed) { actions.receive(bookId, it) }
+                                    } else {
+                                        link.sendBook(checkNotNull(copy).first, payload, ::allowed)
+                                        "Windows подтвердила сохранение новой книги."
+                                    }
+                                } finally {
+                                    active.compareAndSet(link, null)
+                                }
+                            }
+                        }
+                    } finally {
+                        payload.fill(0)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (problem: IllegalArgumentException) {
+                    error = problem.message ?: "Проверьте адрес и состав книги."
+                } catch (_: Exception) {
+                    error = if (syncing) "Обмен не подтверждён обеими сторонами. Сверьте книги и повторите обмен."
+                    else "Сохранение не подтверждено. Проверьте папку новой книги на Windows."
+                } finally {
+                    sending = false
+                }
+            }
+        }
+        if (syncActions != null) {
+            OutlinedButton({ start(true) }, enabled = enabled && !sending) { Text("Синхронизировать") }
+        }
+        OutlinedButton({ start(false) }, enabled = enabled && !sending) { Text("Отправить новую копию") }
+        if (sending) Text("Ожидаем подтверждения Windows…")
+    }
+    if (syncActions != null) {
         OutlinedButton(
             onClick = {
                 sending = true
                 error = null
-                sent = false
-                val endpoint = address.trim()
                 scope.launch {
                     try {
-                        val (title, payload) = copyForWindows(bookId)
-                        try {
-                            withContext(Dispatchers.IO) {
-                                fun allowed() = registry.permissions(bookId).any { (computer, allowed) ->
-                                    computer.pin == target.pin && allowed
-                                }
-                                val found = endpoint.ifEmpty {
-                                    findComputer(target) ?: target.addressText()
-                                }
-                                val desktop = PairedComputer.parse("$found:${target.pin}")
-                                check(allowed())
-                                PairingConnection(desktop).use { link ->
-                                    active.set(link)
-                                    try {
-                                        link.sendBook(title, payload, ::allowed)
-                                    } finally {
-                                        active.compareAndSet(link, null)
-                                    }
-                                }
-                            }
-                            sent = true
-                        } finally {
-                            payload.fill(0)
-                        }
+                        result = syncActions.retry(bookId)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (problem: IllegalArgumentException) {
-                        error = problem.message ?: "Проверьте адрес и состав книги."
                     } catch (_: Exception) {
-                        error = "Сохранение не подтверждено. Проверьте папку новой книги на Windows."
+                        error = "Не удалось обработать отложенные изменения."
                     } finally {
                         sending = false
                     }
                 }
             },
             enabled = enabled && !sending,
-        ) { Text(if (sending) "Ожидаем подтверждения Windows…" else "Отправить копию") }
-        if (sent) Text("Windows подтвердила сохранение новой книги.")
+        ) { Text("Повторить отложенные изменения") }
+        OutlinedButton(
+            onClick = {
+                sending = true
+                error = null
+                scope.launch {
+                    try {
+                        pending = syncActions.review(bookId)
+                        position = 0
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        error = "Не удалось прочитать отложенные версии."
+                    } finally {
+                        sending = false
+                    }
+                }
+            },
+            enabled = enabled && !sending,
+        ) { Text("Посмотреть отложенные изменения") }
+    }
+    result?.let { Text(it) }
+    pending?.let { entries ->
+        val entry = entries.getOrNull(position)
+        if (entry == null) {
+            Text("Отложенных изменений нет.")
+        } else {
+            Text("Изменение " + (position + 1) + " из " + entries.size, style = MaterialTheme.typography.titleMedium)
+            Text(when (entry.reason) {
+                "conflict" -> "Конфликт версий"
+                "closed" -> "Закрытый период"
+                "dependency" -> "Ожидается связанная версия"
+                else -> "Ограничение журнала"
+            })
+            Text("В этой книге · " + describeVersion(entry.local, entry.localCurrency))
+            Text("С другого устройства · " + describeVersion(entry.incoming, entry.incomingCurrency))
+            Row {
+                OutlinedButton({ position-- }, enabled = position > 0) { Text("Назад") }
+                OutlinedButton({ position++ }, enabled = position + 1 < entries.size) { Text("Далее") }
+            }
+        }
     }
     error?.let { FormError(it) }
+}
+
+private fun describeVersion(entry: CopyOperationVersion?, currency: MoneyCurrency?): String {
+    if (entry == null || currency == null) return "Операции ещё нет"
+    val operation = entry.value
+    val kind = if (entry.cancelled) "Отменена" else when (operation.kind) {
+        OperationKind.Opening -> "Начальный остаток"
+        OperationKind.Income -> "Доход"
+        OperationKind.Expense -> "Расход"
+        OperationKind.Transfer -> "Перевод"
+        OperationKind.Refund -> "Возврат"
+    }
+    return listOf(operation.date.toString(), kind, money(operation.amountMinor, currency = currency), operation.description)
+        .filter(String::isNotBlank).joinToString(" · ")
 }

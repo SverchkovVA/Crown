@@ -10,12 +10,15 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QPlainTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
 from personal_finance.infrastructure.pairing.discovery import DiscoveryResponder
-from personal_finance.infrastructure.pairing.server import BookOffer, PairingPhase, PairingServer
+from personal_finance.infrastructure.pairing.server import (
+    BookExchange, BookOffer, PairingPhase, PairingServer,
+)
 from personal_finance.infrastructure.pairing.trusted_devices import TrustedDevices
 from personal_finance.infrastructure.pairing.windows_addresses import private_windows_addresses
 
@@ -92,9 +95,17 @@ class PairingPane(QWidget):
         self._permission.hide()
         self._copy_button = QPushButton("Отправить копию на телефон")
         self._copy_button.hide()
+        self._sync_button = QPushButton("Синхронизировать открытую книгу")
+        self._sync_button.hide()
+        self._retry_button = QPushButton("Повторить отложенные изменения")
+        self._retry_button.hide()
         self._receive_button = QPushButton("Получить копию с телефона")
         self._receive_button.hide()
         self._book_layout.addWidget(self._receive_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self._pending_view = QPlainTextEdit()
+        self._pending_view.setReadOnly(True)
+        self._pending_view.setAccessibleName("Отложенные изменения книги")
+        self._pending_view.hide()
         self._book_review = QLabel()
         self._book_review.setWordWrap(True)
         self._book_review.hide()
@@ -108,6 +119,9 @@ class PairingPane(QWidget):
         action: Callable[[], None],
         source_replica: Callable[[], str | None],
         copy_action: Callable[[], None],
+        sync_action: Callable[[], None] | None = None,
+        retry_action: Callable[[], None] | None = None,
+        pending_action: Callable[[], None] | None = None,
     ) -> None:
         self._source_replica = source_replica
         self._book_layout.addWidget(self._permission)
@@ -119,6 +133,19 @@ class PairingPane(QWidget):
         self._copy_button.clicked.connect(copy_action)
         self._book_layout.addWidget(self._copy_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self._copy_button.show()
+        if sync_action is not None:
+            self._sync_button.clicked.connect(sync_action)
+            self._book_layout.addWidget(self._sync_button, alignment=Qt.AlignmentFlag.AlignLeft)
+            self._sync_button.show()
+        if retry_action is not None:
+            self._retry_button.clicked.connect(retry_action)
+            self._book_layout.addWidget(self._retry_button, alignment=Qt.AlignmentFlag.AlignLeft)
+            self._retry_button.show()
+        if pending_action is not None:
+            pending = QPushButton("Посмотреть отложенные изменения")
+            pending.clicked.connect(pending_action)
+            self._book_layout.addWidget(pending, alignment=Qt.AlignmentFlag.AlignLeft)
+            self._book_layout.addWidget(self._pending_view)
         self._book_layout.addWidget(self._book_review)
 
     def add_book_receive(self, action: Callable[[], None]) -> None:
@@ -130,6 +157,10 @@ class PairingPane(QWidget):
         peer = self.peer.currentData()
         if isinstance(peer, str) and self.isVisible():
             self._open_connection(peer, receive_book=save)
+
+    def set_pending_review(self, message: str) -> None:
+        self._pending_view.setPlainText(message)
+        self._pending_view.setVisible(bool(message))
 
     def set_book_review(self, message: str) -> None:
         self._book_review.setText(message)
@@ -154,6 +185,8 @@ class PairingPane(QWidget):
         self._permission.blockSignals(blocked)
         self._permission.setEnabled(available)
         self._copy_button.setEnabled(available and checked and self.interface.count() > 0)
+        self._sync_button.setEnabled(self._copy_button.isEnabled())
+        self._retry_button.setEnabled(self._server is None and replica is not None)
 
     @Slot(bool)
     def _set_permission(self, allowed: bool) -> None:
@@ -246,18 +279,30 @@ class PairingPane(QWidget):
         book = BookOffer(title, payload, lambda: self._registry.allows_book(peer, replica))
         self._open_connection(peer, book=book)
 
+    def offer_sync(self, family: bytes, payload: bytearray, replica: str, merge: Callable[[bytearray], str]) -> None:
+        peer = self.peer.currentData()
+        if not self.isVisible() or not isinstance(peer, str) or self._server is not None:
+            payload[:] = bytes(len(payload))
+            return
+        exchange = BookExchange(family, payload, lambda: self._registry.allows_book(peer, replica), merge)
+        self._open_connection(peer, exchange=exchange)
+
     def _open_connection(
         self, known_peer: str | None, *, book: BookOffer | None = None,
         receive_book: Callable[[str, bytearray], None] | None = None,
+        exchange: BookExchange | None = None,
     ) -> None:
         address = self.interface.currentData()
         if self._server is not None or not isinstance(address, str):
             if book is not None:
                 book.clear()
+            if exchange is not None:
+                exchange.clear()
             return
         try:
             self._server = PairingServer(
-                address, self._registry, known_peer=known_peer, book=book, receive_book=receive_book
+                address, self._registry, known_peer=known_peer, book=book,
+                receive_book=receive_book, exchange=exchange,
             )
             if known_peer is None:
                 image = io.BytesIO()
@@ -272,6 +317,8 @@ class PairingPane(QWidget):
         except (OSError, ValueError):
             if book is not None:
                 book.clear()
+            if exchange is not None:
+                exchange.clear()
             self.reset()
             self.status.setText(
                 "Не удалось открыть подключение. Проверьте сеть и список устройств."
@@ -292,6 +339,8 @@ class PairingPane(QWidget):
         self.forget_button.setEnabled(False)
         self._permission.setEnabled(False)
         self._copy_button.setEnabled(False)
+        self._sync_button.setEnabled(False)
+        self._retry_button.setEnabled(False)
         self._receive_button.setEnabled(False)
         self.interface.setEnabled(False)
         self.refresh_button.setEnabled(False)
@@ -352,6 +401,9 @@ class PairingPane(QWidget):
                     "На телефоне откройте настройки книги и нажмите «Отправить копию». "
                     f"Адрес · {server.invitation.address}:{server.invitation.port}."
                 )
+            if server.exchange is not None:
+                hint = ("На телефоне откройте связанную книгу и нажмите «Синхронизировать». "
+                        f"Адрес · {server.invitation.address}:{server.invitation.port}.")
             self.status.setText(f"{hint} Осталось {left} с.")
         elif status.phase is PairingPhase.INCOMING:
             self.approve_button.setText("Принять копию")
@@ -360,7 +412,8 @@ class PairingPane(QWidget):
         elif status.phase is PairingPhase.COPYING:
             self.approve_button.hide()
             self.status.setText(
-                "Получаем и сохраняем книгу…" if server.receive_book is not None
+                "Обмениваемся изменениями…" if server.exchange is not None
+                else "Получаем и сохраняем книгу…" if server.receive_book is not None
                 else f"Телефон получает и сохраняет книгу. Осталось {left} с."
             )
         elif status.phase is PairingPhase.VERIFY:
@@ -405,5 +458,6 @@ class PairingPane(QWidget):
 
     def hideEvent(self, event: QHideEvent) -> None:
         self.set_book_review("")
+        self.set_pending_review("")
         self.reset()
         super().hideEvent(event)

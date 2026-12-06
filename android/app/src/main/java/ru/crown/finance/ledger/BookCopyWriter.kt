@@ -2,36 +2,34 @@ package ru.crown.finance.ledger
 
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
-import java.time.Instant
 import java.util.ArrayDeque
 import java.util.UUID
 
 private val supportedKinds = setOf(AccountKind.DebitCard, AccountKind.Saving, AccountKind.Cash, AccountKind.Brokerage)
 
-internal fun encodeBookForWindows(bookId: String, data: BackupLedger): ByteArray {
+internal fun encodeBookForWindows(bookId: String, data: BackupLedger, origins: SyncOrigins = SyncOrigins(bookId)): ByteArray {
     data.validate()
     require(data.accounts.all { it.kind in supportedKinds && (it.kind != AccountKind.Cash || it.bankId == null) }) {
         "В книге есть вид счёта, который Windows пока не поддерживает."
     }
     require(data.catalogEvents.all { it.created }) { "Перенос истории справочников пока недоступен." }
 
-    val originals = data.operations.map { Revision(it, null) }
-    val versions = buildSourceHistory(bookId, originals + data.revisions)
+    val versions = buildSourceHistory(bookId, data, origins)
     val currencies = data.accounts.associate { it.id to it.currency }
     val buffer = BookCopyBuffer()
     try {
         DataOutputStream(buffer).use { output ->
             output.write(bookCopySignature)
-            output.id(bookId)
+            output.id(origins.family)
             output.string(data.title, 100)
             output.count(data.banks.size)
             for (bank in data.banks) {
-                output.catalogId(bookId, "bank", bank.id)
+                output.catalogId(bookId, CatalogType.Bank, bank.id, origins)
                 output.string(bank.name, 100)
             }
             output.count(data.accounts.size)
             for (account in data.accounts) {
-                output.catalogId(bookId, "account", account.id)
+                output.catalogId(bookId, CatalogType.Account, account.id, origins)
                 output.string(account.name, 100)
                 output.string(account.kind.wireName, 16)
                 output.id(account.bankId)
@@ -39,7 +37,7 @@ internal fun encodeBookForWindows(bookId: String, data: BackupLedger): ByteArray
             }
             output.count(data.categories.size)
             for (category in data.categories) {
-                output.catalogId(bookId, "category", category.id)
+                output.catalogId(bookId, CatalogType.Category, category.id, origins)
                 output.string(category.name, 80)
                 output.string(category.kind.wireName, 7)
                 output.id(category.parentId)
@@ -55,17 +53,13 @@ internal fun encodeBookForWindows(bookId: String, data: BackupLedger): ByteArray
     }
 }
 
-private data class CopySourceVersion(
-    val value: Operation,
-    val id: String,
-    val parent: String?,
-    val refundVersion: String?,
-    val recordedAt: Instant?,
-    val cancelled: Boolean,
-)
-
-private fun buildSourceHistory(bookId: String, rows: List<Revision>): List<CopySourceVersion> {
-    val result = mutableListOf<CopySourceVersion>()
+internal fun buildSourceHistory(
+    bookId: String,
+    ledger: BackupLedger,
+    origins: SyncOrigins,
+): List<CopyOperationVersion> {
+    val rows = ledger.operations.map { Revision(it, null) } + ledger.revisions
+    val result = mutableListOf<CopyOperationVersion>()
     val heads = mutableMapOf<String, String>()
     val ordinals = mutableMapOf<String, Int>()
     val knownPurchases = mutableMapOf<Pair<String, String>, String>()
@@ -78,12 +72,14 @@ private fun buildSourceHistory(bookId: String, rows: List<Revision>): List<CopyS
         require(value.parts.all { it.categoryId != null }) { "В книге есть часть операции без категории." }
         val index = ordinals.getOrDefault(value.id, 0)
         ordinals[value.id] = index + 1
-        val id = sourceId(bookId, "operation", value.id, index)
+        val saved = origins.versions[value.id to index]
+        val id = saved?.version ?: sourceId(bookId, "operation", value.id, index)
         val parent = heads.put(value.id, id)
+        check(saved == null || saved.parent == parent) { "В книге нарушено соответствие версий." }
         if (!row.cancelled && value.kind == OperationKind.Expense) {
             knownPurchases.putIfAbsent(value.id to value.fingerprint(), id)
         }
-        result += CopySourceVersion(value, id, parent, null, row.recordedAt, row.cancelled)
+        result += CopyOperationVersion(value, id, parent, saved?.refund, saved?.recordedAt ?: row.recordedAt, row.cancelled)
     }
 
     val waiting = mutableMapOf<String, MutableList<String>>()
@@ -91,19 +87,19 @@ private fun buildSourceHistory(bookId: String, rows: List<Revision>): List<CopyS
     val ready = ArrayDeque<String>()
     val index = result.associate { raw ->
         val value = raw.value
-        val source = value.refundOf?.let { expense ->
+        val source = raw.refundVersion ?: value.refundOf?.let { expense ->
             requireNotNull(knownPurchases[expense to requireNotNull(value.refundVersion)]) {
                 "Отсутствует версия исходного расхода для возврата."
             }
         }
         val resolved = raw.copy(refundVersion = source)
         val dependencies = listOfNotNull(raw.parent, source).toSet()
-        missing[raw.id] = dependencies.size
-        if (dependencies.isEmpty()) ready.add(raw.id)
-        for (dependency in dependencies) waiting.getOrPut(dependency) { mutableListOf() }.add(raw.id)
-        raw.id to resolved
+        missing[raw.version] = dependencies.size
+        if (dependencies.isEmpty()) ready.add(raw.version)
+        for (dependency in dependencies) waiting.getOrPut(dependency) { mutableListOf() }.add(raw.version)
+        raw.version to resolved
     }
-    val ordered = mutableListOf<CopySourceVersion>()
+    val ordered = mutableListOf<CopyOperationVersion>()
     while (ready.isNotEmpty()) {
         val id = ready.removeFirst()
         ordered.add(index.getValue(id))
@@ -120,15 +116,18 @@ private fun buildSourceHistory(bookId: String, rows: List<Revision>): List<CopyS
 private fun sourceId(book: String, kind: String, entity: String, ordinal: Int): String =
     UUID.nameUUIDFromBytes("$book/$kind/$entity/$ordinal".toByteArray(Charsets.US_ASCII)).toString()
 
-private fun DataOutputStream.catalogId(book: String, kind: String, entity: String) {
+internal fun catalogVersion(book: String, type: CatalogType, entity: String, origins: SyncOrigins): String =
+    origins.catalog[CatalogKey(type, entity)] ?: sourceId(book, type.wire, entity, 0)
+
+private fun DataOutputStream.catalogId(book: String, type: CatalogType, entity: String, origins: SyncOrigins) {
     id(entity)
-    id(sourceId(book, kind, entity, 0))
+    id(catalogVersion(book, type, entity, origins))
 }
 
-private fun DataOutputStream.version(entry: CopySourceVersion, currency: MoneyCurrency) {
+private fun DataOutputStream.version(entry: CopyOperationVersion, currency: MoneyCurrency) {
     val value = entry.value
     id(value.id)
-    id(entry.id)
+    id(entry.version)
     id(entry.parent)
     writeByte(if (entry.cancelled) 1 else 0)
     string(entry.recordedAt?.toString().orEmpty(), 40)
@@ -189,3 +188,4 @@ private class BookCopyBuffer : ByteArrayOutputStream() {
         reset()
     }
 }
+

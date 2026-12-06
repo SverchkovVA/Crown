@@ -64,6 +64,13 @@ import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
 import java.util.UUID
 
+internal data class BookSyncActions(
+    val prepare: suspend (String) -> ru.crown.finance.ledger.BookSyncSnapshot,
+    val receive: suspend (String, ByteArray) -> String,
+    val retry: suspend (String) -> String,
+    val review: suspend (String) -> List<ru.crown.finance.ledger.PendingSyncEntry>,
+)
+
 internal data class BookCommands(
     val busy: Boolean,
     val error: String?,
@@ -99,6 +106,7 @@ internal data class BookCommands(
     val transferPreflight: String? = null,
     val pairingBookId: String? = null,
     val copyForWindows: (suspend (String) -> Pair<String, ByteArray>)? = null,
+    val syncActions: BookSyncActions? = null,
     val selectCurrency: ((MoneyCurrency) -> Unit)? = null,
     val chooseImage: ((ImageMode) -> Unit)? = null,
     val saveInvestment: ((String, InvestmentPosition, InvestmentVersion?, Boolean, () -> Unit) -> Unit)? = null,

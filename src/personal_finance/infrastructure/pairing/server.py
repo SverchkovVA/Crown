@@ -28,6 +28,7 @@ from personal_finance.infrastructure.pairing.protocol import (
     RECEIVED,
     RECEIVE_BOOK,
     SEND_BOOK,
+    SYNC_BOOK,
     RECONNECT,
     VERIFY,
     Invitation,
@@ -60,6 +61,17 @@ class BookOffer:
     title: str
     payload: bytearray
     allowed: Callable[[], bool]
+
+    def clear(self) -> None:
+        self.payload[:] = bytes(len(self.payload))
+
+
+@dataclass(frozen=True)
+class BookExchange:
+    family: bytes
+    payload: bytearray
+    allowed: Callable[[], bool]
+    merge: Callable[[bytearray], str]
 
     def clear(self) -> None:
         self.payload[:] = bytes(len(self.payload))
@@ -119,6 +131,7 @@ class PairingServer:
         known_peer: str | None = None,
         book: BookOffer | None = None,
         receive_book: Callable[[str, bytearray], None] | None = None,
+        exchange: BookExchange | None = None,
     ) -> None:
         if not is_private_lan(address) or not 0 < lifetime <= 120:
             raise ValueError("Недопустимый адрес или срок приглашения")
@@ -128,12 +141,18 @@ class PairingServer:
             raise ValueError("Для этой книги нет разрешения телефона")
         if receive_book is not None and (known_peer is None or book is not None):
             raise ValueError("Для приёма книги выберите один доверенный телефон")
+        if exchange is not None and (
+            known_peer is None or book is not None or receive_book is not None
+            or len(exchange.family) != 16 or not exchange.allowed()
+        ):
+            raise ValueError("Для обмена требуется разрешение выбранного телефона")
         identity = registry.identity()
         self._context = identity.server_context()
         self._registry = registry
         self.known_peer = known_peer
         self.book = book
         self.receive_book = receive_book
+        self.exchange = exchange
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -222,6 +241,8 @@ class PairingServer:
             self._listener.close()
             if self.book is not None:
                 self.book.clear()
+            if self.exchange is not None:
+                self.exchange.clear()
 
     def _try_peer(self, raw: socket.socket) -> bool:
         deadline = min(self._deadline, time.monotonic() + 4)
@@ -243,6 +264,8 @@ class PairingServer:
                         mode = RECEIVE_BOOK
                     elif self.receive_book is not None:
                         mode = SEND_BOOK
+                    elif self.exchange is not None:
+                        mode = SYNC_BOOK
                     if _read_exact(channel, len(mode), deadline) != mode:
                         return False
                     return self._finish_peer(channel, deadline)
@@ -297,6 +320,8 @@ class PairingServer:
                 or fingerprint not in self._registry.list()
             ):
                 return False
+        if self.exchange is not None:
+            return self._sync_book(channel, self.exchange)
         if self.book is not None:
             return self._send_book(channel, self.book)
         if self.receive_book is not None:
@@ -321,17 +346,77 @@ class PairingServer:
                 if self._status.phase is not PairingPhase.WAITING or not book.allowed():
                     raise ConnectionError
                 self._status = PairingStatus(PairingPhase.COPYING)
-            remaining = self._deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError
-            channel.settimeout(remaining)
-            channel.sendall(pack(">I", len(book.payload)))
-            channel.sendall(book.payload)
+            self._send_payload(channel, book.payload)
             if _read_exact(channel, 1, self._deadline) != RECEIVED:
                 raise ConnectionError
             self._set_terminal(PairingPhase.CONNECTED)
         except (OSError, ValueError):
             self._set_terminal(PairingPhase.INTERRUPTED)
+        return True
+
+    def _send_payload(self, channel: ssl.SSLSocket, payload: bytearray) -> None:
+        if not 1 <= len(payload) <= 8 * 1024 * 1024:
+            raise ValueError("Недопустимый размер книги")
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        channel.settimeout(remaining)
+        channel.sendall(pack(">I", len(payload)))
+        channel.sendall(payload)
+
+    def _read_payload(self, channel: ssl.SSLSocket) -> bytearray:
+        (size,) = unpack(">I", _read_exact(channel, 4, self._deadline))
+        if not 1 <= size <= 8 * 1024 * 1024:
+            raise ValueError("Недопустимый размер книги")
+        payload = bytearray(size)
+        try:
+            view = memoryview(payload)
+            offset = 0
+            while offset < size:
+                remaining = self._deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                channel.settimeout(remaining)
+                received = channel.recv_into(view[offset:])
+                if not received:
+                    raise ConnectionError
+                offset += received
+            return payload
+        except BaseException:
+            payload[:] = bytes(size)
+            raise
+
+    def _sync_book(self, channel: ssl.SSLSocket, exchange: BookExchange) -> bool:
+        try:
+            if not exchange.allowed():
+                raise ConnectionError
+            channel.sendall(COMPLETE + exchange.family)
+            response = _read_exact(channel, 1, self._deadline)
+            if response != APPROVE:
+                raise ValueError("На устройствах открыты разные книги или доступ отозван.")
+            with self._lock:
+                if self._status.phase is not PairingPhase.WAITING or not exchange.allowed():
+                    raise ConnectionError
+                self._status = PairingStatus(PairingPhase.COPYING)
+            self._send_payload(channel, exchange.payload)
+            if _read_exact(channel, 1, self._deadline) != RECEIVED:
+                raise ConnectionError
+            payload = self._read_payload(channel)
+            try:
+                if not exchange.allowed():
+                    raise ConnectionError
+                message = exchange.merge(payload)
+            finally:
+                payload[:] = bytes(len(payload))
+            self._set_terminal(PairingPhase.CONNECTED, message)
+            channel.sendall(RECEIVED)
+        except FinanceError as error:
+            self._set_terminal(PairingPhase.INTERRUPTED, str(error))
+        except (OSError, ValueError):
+            self._set_terminal(
+                PairingPhase.INTERRUPTED,
+                "Обмен не подтверждён обеими сторонами. Сверьте открытые копии и повторите обмен.",
+            )
         return True
 
     def _receive_book(
@@ -357,25 +442,11 @@ class PairingServer:
                     raise TimeoutError
                 self._status = PairingStatus(PairingPhase.COPYING)
             channel.sendall(APPROVE)
-            (size,) = unpack(">I", _read_exact(channel, 4, self._deadline))
-            if not 1 <= size <= 8 * 1024 * 1024:
-                raise ValueError
-            payload = bytearray(size)
+            payload = self._read_payload(channel)
             try:
-                view = memoryview(payload)
-                offset = 0
-                while offset < size:
-                    remaining = self._deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError
-                    channel.settimeout(remaining)
-                    received = channel.recv_into(view[offset:])
-                    if not received:
-                        raise ConnectionError
-                    offset += received
                 save(title, payload)
             finally:
-                payload[:] = bytes(size)
+                payload[:] = bytes(len(payload))
             self._set_terminal(PairingPhase.CONNECTED)
             channel.sendall(RECEIVED)
         except FinanceError as error:

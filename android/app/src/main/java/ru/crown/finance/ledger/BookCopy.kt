@@ -18,53 +18,20 @@ internal data class CopyOperationVersion(
     val version: String,
     val parent: String?,
     val refundVersion: String?,
-    val recordedAt: Instant,
+    val recordedAt: Instant?,
     val cancelled: Boolean,
 )
 
 internal class BookCopy private constructor(
-    private val sourceBook: String,
+    val sourceBook: String,
     val ledger: BackupLedger,
-    private val catalog: List<CopyCatalogVersion>,
-    private val versions: List<CopyOperationVersion>,
+    val catalog: List<CopyCatalogVersion>,
+    val versions: List<CopyOperationVersion>,
 ) {
     fun saveSourceVersions(db: SupportSQLiteDatabase) {
-        db.execSQL("CREATE TABLE lan_book_origin (source_book TEXT PRIMARY KEY NOT NULL)")
-        db.execSQL(
-            """CREATE TABLE lan_catalog_origin (
-                source_version TEXT PRIMARY KEY NOT NULL,
-                entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, UNIQUE(entity_type, entity_id)
-            )""",
-        )
-        db.execSQL(
-            """CREATE TABLE lan_operation_origin (
-                source_version TEXT PRIMARY KEY NOT NULL, source_parent TEXT,
-                refund_version TEXT, recorded_at TEXT NOT NULL, entity_id TEXT NOT NULL,
-                ordinal INTEGER NOT NULL, UNIQUE(entity_id, ordinal),
-                FOREIGN KEY(entity_id) REFERENCES ledger_operations(id),
-                FOREIGN KEY(source_parent) REFERENCES lan_operation_origin(source_version),
-                FOREIGN KEY(refund_version) REFERENCES lan_operation_origin(source_version)
-            )""",
-        )
-        db.execSQL("INSERT INTO lan_book_origin (source_book) VALUES (?)", arrayOf(sourceBook))
-        for (entry in catalog) {
-            db.execSQL(
-                "INSERT INTO lan_catalog_origin (source_version, entity_type, entity_id) VALUES (?, ?, ?)",
-                arrayOf(entry.version, entry.type.wire, entry.entity),
-            )
-        }
-        val ordinals = mutableMapOf<String, Int>()
-        for (entry in versions) {
-            val id = entry.value.id
-            val ordinal = ordinals.getOrDefault(id, 0)
-            ordinals[id] = ordinal + 1
-            db.execSQL(
-                """INSERT INTO lan_operation_origin
-                    (source_version, source_parent, refund_version, recorded_at, entity_id, ordinal)
-                    VALUES (?, ?, ?, ?, ?, ?)""",
-                arrayOf<Any?>(entry.version, entry.parent, entry.refundVersion, entry.recordedAt.toString(), id, ordinal),
-            )
-        }
+        db.prepareSyncOrigins(sourceBook)
+        db.saveCatalogOrigins(catalog)
+        db.saveOperationOrigins(versions)
     }
 
     companion object {
@@ -119,7 +86,7 @@ internal class BookCopy private constructor(
                     require(!entry.cancelled)
                     originals += entry.value
                 } else {
-                    changes += Revision(entry.value, entry.recordedAt, entry.cancelled)
+                    changes += Revision(entry.value, requireNotNull(entry.recordedAt), entry.cancelled)
                 }
                 versions[entry.version] = entry
             }
@@ -159,7 +126,8 @@ private fun DataInputStream.version(
     val parent = optionalIdentifier()
     val flag = readUnsignedByte()
     require(flag in 0..1)
-    val time = Instant.parse(string(40))
+    val time = string(40).takeIf(String::isNotEmpty)?.let(Instant::parse)
+    require(time != null || parent == null)
     val kind = OperationKind.fromWireName(string(8))
     val date = LocalDate.parse(string(10))
     val account = identifier()
@@ -185,3 +153,4 @@ private fun DataInputStream.version(
     )
     return CopyOperationVersion(operation, version, parent, purchaseVersion, time, flag == 1)
 }
+

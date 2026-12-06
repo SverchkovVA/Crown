@@ -594,6 +594,8 @@ class SqlLedgerRepository:
         operation: Operation,
         parent: str | None,
         recorded_at: str | None,
+        *,
+        validate_state: bool = False,
     ) -> None:
         self._save_in_transaction(
             connection,
@@ -601,7 +603,7 @@ class SqlLedgerRepository:
             operation_id=operation.id if parent is not None else None,
             expected_revision_id=parent,
             is_deleted=operation.is_deleted,
-            validate_state=False,
+            validate_state=validate_state,
             incoming=(operation, recorded_at),
         )
 
