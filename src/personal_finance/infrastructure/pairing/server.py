@@ -408,8 +408,12 @@ class PairingServer:
                 message = exchange.merge(payload)
             finally:
                 payload[:] = bytes(len(payload))
-            self._set_terminal(PairingPhase.CONNECTED, message)
-            channel.sendall(RECEIVED)
+            self._acknowledge(
+                channel,
+                "Компьютер обработал версии, но не смог отправить подтверждение. "
+                "Повторите обмен.",
+                message,
+            )
         except FinanceError as error:
             self._set_terminal(PairingPhase.INTERRUPTED, str(error))
         except (OSError, ValueError):
@@ -418,6 +422,17 @@ class PairingServer:
                 "Обмен не подтверждён обеими сторонами. Сверьте открытые копии и повторите обмен.",
             )
         return True
+
+    def _acknowledge(
+        self, channel: ssl.SSLSocket, failure: str, message: str | None = None
+    ) -> None:
+        # После публикации итога окно может закрыть сокет.
+        try:
+            channel.sendall(RECEIVED)
+        except OSError:
+            self._set_terminal(PairingPhase.INTERRUPTED, failure)
+        else:
+            self._set_terminal(PairingPhase.CONNECTED, message)
 
     def _receive_book(
         self, channel: ssl.SSLSocket, save: Callable[[str, bytearray], None]
@@ -447,8 +462,10 @@ class PairingServer:
                 save(title, payload)
             finally:
                 payload[:] = bytes(len(payload))
-            self._set_terminal(PairingPhase.CONNECTED)
-            channel.sendall(RECEIVED)
+            self._acknowledge(
+                channel,
+                "Книга сохранена на компьютере. Подтверждение не удалось отправить.",
+            )
         except FinanceError as error:
             self._set_terminal(PairingPhase.INTERRUPTED, str(error))
         except (OSError, ValueError):

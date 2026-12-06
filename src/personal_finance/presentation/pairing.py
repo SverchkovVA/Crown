@@ -49,7 +49,7 @@ class PairingPane(QWidget):
         self.approve_button = QPushButton("Коды совпадают")
         self.approve_button.clicked.connect(self._approve)
         self.cancel_button = QPushButton("Закрыть подключение")
-        self.cancel_button.clicked.connect(self.reset)
+        self.cancel_button.clicked.connect(self._cancel)
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
@@ -397,6 +397,11 @@ class PairingPane(QWidget):
         self.refresh_button.setEnabled(False)
         self._timer.start(250)
         self._update_status()
+
+    @Slot()
+    def _cancel(self) -> None:
+        self.reset()
+        self.status.setText("Подключение закрыто.")
 
     @Slot()
     def reset(self) -> None:
