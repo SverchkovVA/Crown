@@ -29,6 +29,8 @@ _BASE_TABLES = frozenset(
         "revision_parents",
     }
 )
+TAG_SECTION = "Теги операций"
+
 _SECTIONS = {
     "bonus_": "Бонусные программы",
     "calendar_": "Регулярные платежи",
@@ -39,11 +41,11 @@ _SECTIONS = {
     "investment_": "Инвестиции",
     "lan_sync_": "Отложенные изменения синхронизации",
     "ocr_": "Данные и настройки распознавания",
-    "operation_tag": "Теги операций",
+    "operation_tag": TAG_SECTION,
     "period_": "Периоды",
     "planning_": "Бюджеты, цели и календари",
     "reconciliation": "Сверка остатков",
-    "tag_": "Теги операций",
+    "tag_": TAG_SECTION,
 }
 
 

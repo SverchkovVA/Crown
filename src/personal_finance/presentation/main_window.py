@@ -71,7 +71,11 @@ from personal_finance.application.book_sync import (
 )
 from personal_finance.application.book_transfer import SIGNATURE, snapshot_for_android
 from personal_finance.application.sync_choices import decode_choices
-from personal_finance.application.sync_preflight import book_transfer_exclusions, describe_book_transfer
+from personal_finance.application.sync_preflight import (
+    TAG_SECTION,
+    book_transfer_exclusions,
+    describe_book_transfer,
+)
 from personal_finance.application.vault import VaultSession, create_vault, open_vault
 from personal_finance.domain.account_position import AccountPosition
 from personal_finance.domain.analysis_package import AnalysisPackage, serialize_analysis_package
@@ -2001,12 +2005,18 @@ class MainWindow(QMainWindow):
             if self.session is not session:
                 return
             if sections:
+                tag_notice = (
+                    "\n\nТеги и правки только тегов останутся в исходной книге. "
+                    "Эта копия не будет участвовать в двустороннем обмене с исходной книгой."
+                    if TAG_SECTION in sections else ""
+                )
                 answer = QMessageBox.question(
                     self,
                     "Отправить только базовый журнал?",
                     "На телефоне будет создана отдельная книга со счетами, категориями, "
                     "операциями и их версиями. Эти разделы останутся только в исходной книге:\n\n"
                     + "\n".join(f"• {section}" for section in sorted(sections))
+                    + tag_notice
                     + "\n\nОтправить журнал без этих разделов?",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No,
