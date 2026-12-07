@@ -1,6 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
-        <service android:name="ru.crown.finance.ocrprobe.OcrWorkerService"
-            android:exported="false" android:process=":ocr" />
-    </application>
-</manifest>
