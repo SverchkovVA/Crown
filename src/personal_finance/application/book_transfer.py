@@ -60,7 +60,12 @@ class _BookWriter:
         self.write(pack(">q", value))
 
 
-def snapshot_for_android(session: VaultSession, *, synchronizing: bool = False) -> bytearray:
+def snapshot_for_android(
+    session: VaultSession,
+    *,
+    synchronizing: bool = False,
+    excluded_sections: frozenset[str] | None = None,
+) -> bytearray:
     """Снимок в памяти. Вызывающая сторона обязана очистить буфер по завершении."""
     with session.mutex:
         session.ensure_open()
@@ -71,8 +76,11 @@ def snapshot_for_android(session: VaultSession, *, synchronizing: bool = False) 
             if inspection is None:
                 raise ValidationError("В открытой книге нет финансового журнала для переноса.")
             _, version_count, sections = inspection
-            if sections and not synchronizing:
-                raise ValidationError("Перенос пока не поддерживает: " + ", ".join(sorted(sections)))
+            if not synchronizing:
+                if excluded_sections is not None and sections != excluded_sections:
+                    raise ValidationError("Состав книги изменился. Проверьте разделы перед переносом заново.")
+                if sections and excluded_sections is None:
+                    raise ValidationError("Перенос пока не поддерживает: " + ", ".join(sorted(sections)))
             session.check_integrity()
             with_fees = connection.exec_driver_sql(
                 "SELECT 1 FROM operation_revisions WHERE fee_minor<>0 LIMIT 1"

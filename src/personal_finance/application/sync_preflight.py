@@ -3,6 +3,7 @@
 from sqlalchemy import Connection, text
 
 from personal_finance.application.vault import VaultSession
+from personal_finance.domain.errors import ValidationError
 
 _BASE_TABLES = frozenset(
     {
@@ -79,6 +80,16 @@ def inspect_book_transfer(connection: Connection) -> tuple[int, int, set[str]] |
             sections.add(section)
 
     return operations, changes, sections
+
+
+def book_transfer_exclusions(session: VaultSession) -> frozenset[str]:
+    with session.mutex:
+        session.ensure_open()
+        with session.engine.connect() as connection:
+            inspection = inspect_book_transfer(connection)
+    if inspection is None:
+        raise ValidationError("В открытой книге нет финансового журнала для переноса.")
+    return frozenset(inspection[2])
 
 
 def describe_book_transfer(session: VaultSession) -> str:

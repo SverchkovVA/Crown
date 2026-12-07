@@ -71,7 +71,7 @@ from personal_finance.application.book_sync import (
 )
 from personal_finance.application.book_transfer import SIGNATURE, snapshot_for_android
 from personal_finance.application.sync_choices import decode_choices
-from personal_finance.application.sync_preflight import describe_book_transfer
+from personal_finance.application.sync_preflight import book_transfer_exclusions, describe_book_transfer
 from personal_finance.application.vault import VaultSession, create_vault, open_vault
 from personal_finance.domain.account_position import AccountPosition
 from personal_finance.domain.analysis_package import AnalysisPackage, serialize_analysis_package
@@ -1997,7 +1997,34 @@ class MainWindow(QMainWindow):
             else:
                 payload[:] = bytes(len(payload))
 
-        self._job(lambda: snapshot_for_android(session), ready, "Подготовка копии для телефона…")
+        def confirm(sections: frozenset[str]) -> None:
+            if self.session is not session:
+                return
+            if sections:
+                answer = QMessageBox.question(
+                    self,
+                    "Отправить только базовый журнал?",
+                    "На телефоне будет создана отдельная книга со счетами, категориями, "
+                    "операциями и их версиями. Эти разделы останутся только в исходной книге:\n\n"
+                    + "\n".join(f"• {section}" for section in sorted(sections))
+                    + "\n\nОтправить журнал без этих разделов?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer != QMessageBox.StandardButton.Yes or self.session is not session:
+                    return
+            self._job(
+                lambda: snapshot_for_android(session, excluded_sections=sections),
+                ready,
+                "Подготовка копии для телефона…",
+            )
+
+        self._job(
+            lambda: book_transfer_exclusions(session),
+            confirm,
+            "Проверка состава открытой книги…",
+            defer_success=True,
+        )
 
     @Slot()
     def _offer_book_sync(self) -> None:
