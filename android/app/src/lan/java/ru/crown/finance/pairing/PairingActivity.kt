@@ -113,6 +113,16 @@ internal class PairingActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         refreshComputers()
+        if (savedInstanceState == null) {
+            intent.getStringExtra(EXTRA_CAMERA_INVITE)?.let { invitation ->
+                intent.removeExtra(EXTRA_CAMERA_INVITE)
+                screen = try {
+                    PairScreen.Ready(PairingInvite.parse(invitation))
+                } catch (_: IllegalArgumentException) {
+                    PairScreen.Failed("Ссылка Crown повреждена. Покажите новый QR-код на компьютере.")
+                }
+            }
+        }
         setContent {
             CrownTheme {
                 Surface(Modifier.fillMaxSize()) {

@@ -38,6 +38,9 @@ class PairingPane(QWidget):
         self.refresh_button.clicked.connect(self._refresh_interfaces)
         self.start_button = QPushButton("Показать QR-код")
         self.start_button.clicked.connect(self._start)
+        self._legacy_qr = QCheckBox("QR для старой версии Android")
+        self._legacy_qr.toggled.connect(self._show_invitation)
+        self._legacy_qr.hide()
         self.peer = QComboBox()
         self.peer.setAccessibleName("Сохранённый телефон")
         self.peer.setPlaceholderText("Нет сохранённых телефонов")
@@ -82,6 +85,7 @@ class PairingPane(QWidget):
         layout.addLayout(peers)
         layout.addWidget(self.status)
         layout.addWidget(self.qr)
+        layout.addWidget(self._legacy_qr)
         layout.addWidget(self.code)
         actions = QHBoxLayout()
         actions.addWidget(self.start_button)
@@ -353,15 +357,8 @@ class PairingPane(QWidget):
                 receive_book=receive_book, exchange=exchange,
             )
             if known_peer is None:
-                image = io.BytesIO()
-                segno.make_qr(self._server.invitation.qr_text(), error="m").save(
-                    image, kind="png", scale=5, border=4
-                )
-                pixmap = QPixmap()
-                if not pixmap.loadFromData(image.getvalue(), "PNG"):
-                    raise ValueError
-                self.qr.setPixmap(pixmap)
-                self.qr.show()
+                self._show_invitation()
+                self._legacy_qr.show()
         except (OSError, ValueError):
             if book is not None:
                 book.clear()
@@ -404,6 +401,22 @@ class PairingPane(QWidget):
         self.status.setText("Подключение закрыто.")
 
     @Slot()
+    def _show_invitation(self) -> None:
+        if self._server is None or self._server.known_peer is not None:
+            return
+        invitation = self._server.invitation.qr_text()
+        if not self._legacy_qr.isChecked():
+            invitation = "crown://pair/#" + invitation
+        image = io.BytesIO()
+        segno.make_qr(invitation, error="m").save(image, kind="png", scale=5, border=4)
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(image.getvalue(), "PNG"):
+            self.qr.hide()
+            return
+        self.qr.setPixmap(pixmap)
+        self.qr.show()
+
+    @Slot()
     def reset(self) -> None:
         self._timer.stop()
         if self._discovery is not None:
@@ -414,6 +427,8 @@ class PairingPane(QWidget):
             self._server = None
         self.qr.clear()
         self.qr.hide()
+        self._legacy_qr.hide()
+        self._legacy_qr.setChecked(False)
         self.code.clear()
         self.code.hide()
         self.approve_button.hide()
@@ -440,7 +455,8 @@ class PairingPane(QWidget):
         left = server.seconds_left()
         if status.phase is PairingPhase.WAITING:
             hint = (
-                "Наведите камеру телефона на QR-код."
+                "Откройте QR штатной камерой и нажмите на подсказку. "
+                "QR также можно считать из экрана подключения Crown."
                 if server.known_peer is None
                 else "На выбранном телефоне нажмите «Проверить связь»."
             )
@@ -475,6 +491,7 @@ class PairingPane(QWidget):
         elif status.phase is PairingPhase.VERIFY:
             self.qr.clear()
             self.qr.hide()
+            self._legacy_qr.hide()
             code = status.code or ""
             self.code.setText(f"{code[:3]} {code[3:]}")
             self.code.show()

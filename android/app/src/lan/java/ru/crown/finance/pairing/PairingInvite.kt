@@ -35,9 +35,12 @@ internal class PairingInvite private constructor(
     val ticket: ByteArray,
 ) {
     companion object {
+        const val LINK_PREFIX = "crown://pair/#"
+
         fun parse(qr: String): PairingInvite {
-            require(qr.length <= 180)
-            val fields = qr.split(':')
+            val payload = qr.removePrefix(LINK_PREFIX)
+            require(payload.length <= 180)
+            val fields = payload.split(':')
             require(fields.size == 5 && fields[0] == "CROWN-LAN-2")
             val computer = PairedComputer.parse(fields.subList(1, 4).joinToString(":"))
             return PairingInvite(computer, readHex(fields[4]))
