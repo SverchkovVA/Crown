@@ -4,6 +4,10 @@ Crown хранит финансовые книги на устройствах. 
 копии защищаются отдельным паролем, а обмен между устройствами запускается
 вручную по локальной сети.
 
+**[Скачать Crown для Windows и Android](https://github.com/SverchkovVA/Crown/archive/refs/heads/downloads.zip)** · [Скачать только Android APK](https://github.com/SverchkovVA/Crown/raw/refs/heads/downloads/Crown-Android.apk)
+
+В корне архива лежит Crown-Android.apk, а в папке Windows — готовая программа для запуска.
+
 ## Текущая проверочная сборка
 
 | Платформа | Версия |
