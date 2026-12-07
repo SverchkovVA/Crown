@@ -65,6 +65,13 @@ internal class PairingConnection(private val computer: PairedComputer) : Closeab
         return fingerprint
     }
 
+    fun checkBookOffer() {
+        open()
+        val hello = "CROWN-LAN".toByteArray(Charsets.US_ASCII)
+        secure.outputStream.write(hello + 8.toByte())
+        authenticate(register = false)
+    }
+
     fun openBookOffer(): String {
         open()
         val hello = "CROWN-LAN".toByteArray(Charsets.US_ASCII)
@@ -75,6 +82,10 @@ internal class PairingConnection(private val computer: PairedComputer) : Closeab
         val label = ByteArray(size).also(read::readFully).decodeToString(throwOnInvalidSequence = true)
         require(label.length <= 100 && label.isNotBlank() && label.none { it < ' ' })
         return label
+    }
+
+    fun declineBook() {
+        secure.outputStream.write('N'.code)
     }
 
     fun receiveBook(title: String): BookCopy {

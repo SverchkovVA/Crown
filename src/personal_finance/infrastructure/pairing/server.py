@@ -23,8 +23,10 @@ from personal_finance.infrastructure.pairing.protocol import (
     APPROVE,
     CHALLENGE,
     COMPLETE,
+    DECLINE,
     HELLO,
     PROOF_CONTEXT,
+    PREVIEW_BOOK,
     RECEIVED,
     RECEIVE_BOOK,
     SEND_BOOK,
@@ -266,9 +268,11 @@ class PairingServer:
                         mode = SEND_BOOK
                     elif self.exchange is not None:
                         mode = SYNC_BOOK
-                    if _read_exact(channel, len(mode), deadline) != mode:
+                    request = _read_exact(channel, len(mode), deadline)
+                    preview = request == PREVIEW_BOOK and mode == RECEIVE_BOOK
+                    if request != mode and not preview:
                         return False
-                    return self._finish_peer(channel, deadline)
+                    return self._finish_peer(channel, deadline, preview=preview)
                 expected = HELLO + self.invitation.ticket
                 if not hmac.compare_digest(_read_exact(channel, len(expected), deadline), expected):
                     return False
@@ -302,7 +306,7 @@ class PairingServer:
             with self._lock:
                 self._active = None
 
-    def _finish_peer(self, channel: ssl.SSLSocket, deadline: float) -> bool:
+    def _finish_peer(self, channel: ssl.SSLSocket, deadline: float, *, preview: bool = False) -> bool:
         challenge = secrets.token_bytes(32)
         channel.settimeout(max(0.001, deadline - time.monotonic()))
         channel.sendall(CHALLENGE + challenge)
@@ -320,6 +324,10 @@ class PairingServer:
                 or fingerprint not in self._registry.list()
             ):
                 return False
+        if preview:
+            if self.book is not None and self.book.allowed():
+                channel.sendall(COMPLETE)
+            return False
         if self.exchange is not None:
             return self._sync_book(channel, self.exchange)
         if self.book is not None:
@@ -340,7 +348,11 @@ class PairingServer:
             if not 1 <= len(title) <= 400 or not 1 <= len(book.payload) <= 8 * 1024 * 1024:
                 raise ValueError("Недопустимый размер книги")
             channel.sendall(COMPLETE + pack(">H", len(title)) + title)
-            if _read_exact(channel, 1, self._deadline) != APPROVE:
+            response = _read_exact(channel, 1, self._deadline)
+            if response == DECLINE:
+                self._set_terminal(PairingPhase.CANCELLED, "На телефоне отклонили копию.")
+                return True
+            if response != APPROVE:
                 raise ConnectionError
             with self._lock:
                 if self._status.phase is not PairingPhase.WAITING or not book.allowed():

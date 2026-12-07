@@ -17,6 +17,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.key
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -906,6 +907,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             val workspace = model.state.collectAsStateWithLifecycle().value
             CrownTheme {
+                if (workspace is Workspace.Access && !workspace.creating && !workspace.busy &&
+                    workspace.restoreFile == null && workspace.inspectFile == null
+                ) {
+                    LaunchedEffect(Unit) { ru.crown.finance.pairing.watchCopyOffers(this@MainActivity) }
+                }
                 when (workspace) {
                     is Workspace.Access -> AccessScreen(
                         workspace, model::create, model::open, model::showDemo,

@@ -373,7 +373,7 @@ class PairingPane(QWidget):
             try:
                 invitation = self._server.invitation
                 self._discovery = DiscoveryResponder(
-                    address, invitation.port, invitation.certificate_sha256
+                    address, invitation.port, invitation.certificate_sha256, offers_copy=book is not None
                 )
             except OSError:
                 self._discovery = None
@@ -465,8 +465,10 @@ class PairingPane(QWidget):
                 hint += f" Адрес для ручного ввода · {invitation.address}:{invitation.port}."
             if server.book is not None:
                 hint = (
-                    "На телефоне откройте список книг и выберите «Получить копию». "
-                    f"Адрес · {server.invitation.address}:{server.invitation.port}."
+                    "Откройте Crown на телефоне. На экране списка книг или входа "
+                    "появится предложение принять копию. Если его нет, выберите "
+                    "«Подключить компьютер» → «Получить копию». "
+                    f"Адрес для ручного ввода · {server.invitation.address}:{server.invitation.port}."
                 )
             if server.receive_book is not None:
                 hint = (

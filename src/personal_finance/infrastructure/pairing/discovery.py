@@ -9,12 +9,16 @@ from personal_finance.infrastructure.pairing.protocol import is_private_lan
 _GROUP = "239.255.46.25"
 _PORT = 49626
 _QUERY = b"CROWN-LAN-LOOKUP-1"
+_COPY_QUERY = b"CROWN-LAN-OFFERS-1"
 _REPLY = b"CROWN-LAN-FOUND-1"
 _NONCE_SIZE = 16
 
 
 class DiscoveryResponder:
-    def __init__(self, address: str, port: int, certificate_sha256: str) -> None:
+    def __init__(
+        self, address: str, port: int, certificate_sha256: str, *, offers_copy: bool = False
+    ) -> None:
+        self._queries = (_QUERY, _COPY_QUERY) if offers_copy else (_QUERY,)
         fingerprint = bytes.fromhex(certificate_sha256)
         if not is_private_lan(address) or not 1024 <= port <= 65535 or len(fingerprint) != 32:
             raise ValueError("Недопустимый адрес поиска Crown")
@@ -50,7 +54,7 @@ class DiscoveryResponder:
             now = time.monotonic()
             if (
                 len(packet) != size
-                or not packet.startswith(_QUERY)
+                or not packet.startswith(self._queries)
                 or not is_private_lan(target[0])
                 or now - last_reply < 0.1
             ):

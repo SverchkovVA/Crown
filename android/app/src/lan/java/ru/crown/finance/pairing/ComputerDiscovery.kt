@@ -11,18 +11,22 @@ import java.security.SecureRandom
 
 private const val DISCOVERY_PORT = 49626
 private val query = "CROWN-LAN-LOOKUP-1".toByteArray(Charsets.US_ASCII)
+private val copyQuery = "CROWN-LAN-OFFERS-1".toByteArray(Charsets.US_ASCII)
 private val reply = "CROWN-LAN-FOUND-1".toByteArray(Charsets.US_ASCII)
 
-internal suspend fun findComputer(computer: PairedComputer): String? {
+internal suspend fun findComputer(computer: PairedComputer, copyOnly: Boolean = false): String? {
     val nonce = ByteArray(16).also(SecureRandom()::nextBytes)
     val address = InetAddress.getByAddress(byteArrayOf(239.toByte(), 255.toByte(), 46, 25))
-    val request = query + nonce
+    val request = (if (copyOnly) copyQuery else query) + nonce
     val expected = reply + nonce + computer.certificateSha256()
     MulticastSocket().use { socket ->
         socket.timeToLive = 1
         repeat(2) {
             currentCoroutineContext().ensureActive()
             socket.send(DatagramPacket(request, request.size, address, DISCOVERY_PORT))
+            if (copyOnly) {
+                socket.send(DatagramPacket(request, request.size, computer.endpoint(), DISCOVERY_PORT))
+            }
             val deadline = SystemClock.elapsedRealtime() + 1_000
             while (true) {
                 currentCoroutineContext().ensureActive()
