@@ -3,6 +3,7 @@ package ru.crown.finance.pairing
 import ru.crown.finance.ledger.BookSyncSnapshot
 import ru.crown.finance.ledger.BookCopy
 import ru.crown.finance.ledger.MAX_BOOK_COPY_BYTES
+import android.content.Context
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -17,16 +18,21 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 
-internal class PairingConnection(private val computer: PairedComputer) : Closeable {
+internal class PairingConnection(
+    private val context: Context,
+    private val computer: PairedComputer,
+) : Closeable {
     private val raw = Socket()
     private lateinit var secure: SSLSocket
     private lateinit var read: DataInputStream
 
     private fun open() {
-        val context = SSLContext.getInstance("TLS")
-        context.init(null, arrayOf(PinnedComputer(computer.certificateSha256())), null)
-        raw.connect(InetSocketAddress(computer.endpoint(), computer.port), 5_000)
-        val socket = context.socketFactory.createSocket(raw, computer.address, computer.port, true) as SSLSocket
+        val tls = SSLContext.getInstance("TLS")
+        tls.init(null, arrayOf(PinnedComputer(computer.certificateSha256())), null)
+        val endpoint = computer.endpoint()
+        bindLocalSocket(context, raw, endpoint)
+        raw.connect(InetSocketAddress(endpoint, computer.port), 5_000)
+        val socket = tls.socketFactory.createSocket(raw, computer.address, computer.port, true) as SSLSocket
         secure = socket
         secure.soTimeout = 5_000
         secure.enabledProtocols = secure.supportedProtocols.filter {

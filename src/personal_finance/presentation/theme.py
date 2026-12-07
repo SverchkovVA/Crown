@@ -54,6 +54,8 @@ QLabel#brand { font-size: 23px; font-weight: 600; color: #12634b; }
 QLabel#number { font-size: 28px; font-weight: 600; color: #12634b; }
 QLabel#emptyState { background: #e8f0f4; color: #263f4c; padding: 12px;
                    border: 1px solid #a9bdc8; border-radius: 6px; }
+QLabel#lanConnectionStatus { background: #e8f0f4; color: #263f4c; padding: 5px 9px;
+                              border: 1px solid #a9bdc8; border-radius: 6px; font-weight: 600; }
 QLabel#feedbackError { background: #fff0ed; color: #9c291e; padding: 8px;
                       border: 1px solid #b23a2c; border-radius: 4px; }
 QFrame#card { background: white; border: 1px solid #a9bdc8; border-radius: 12px; }

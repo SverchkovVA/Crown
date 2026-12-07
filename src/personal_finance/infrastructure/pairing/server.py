@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from personal_finance.domain.errors import FinanceError
 from personal_finance.infrastructure.pairing.host_identity import HostIdentity
+from personal_finance.infrastructure.pairing.windows_addresses import pin_ipv4_interface
 from personal_finance.infrastructure.pairing.protocol import (
     APPROVE,
     CHALLENGE,
@@ -130,6 +131,7 @@ class PairingServer:
         *,
         port: int = 0,
         lifetime: float = 120,
+        interface_index: int | None = None,
         known_peer: str | None = None,
         book: BookOffer | None = None,
         receive_book: Callable[[str, bytearray], None] | None = None,
@@ -153,12 +155,15 @@ class PairingServer:
         self._registry = registry
         self.known_peer = known_peer
         self.book = book
+        self._interface_index = interface_index
         self.receive_book = receive_book
         self.exchange = exchange
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
                 self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            if interface_index is not None:
+                pin_ipv4_interface(self._listener, interface_index)
             self._listener.bind((address, port))
             self._listener.listen(2)
             self._listener.settimeout(0.25)
@@ -253,6 +258,8 @@ class PairingServer:
             with self._lock:
                 if self._status.phase is not PairingPhase.WAITING:
                     return True
+                if self._interface_index is not None:
+                    pin_ipv4_interface(raw, self._interface_index)
                 channel = self._context.wrap_socket(
                     raw, server_side=True, do_handshake_on_connect=False
                 )

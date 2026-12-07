@@ -5,6 +5,7 @@ import threading
 import time
 
 from personal_finance.infrastructure.pairing.protocol import is_private_lan
+from personal_finance.infrastructure.pairing.windows_addresses import pin_ipv4_interface
 
 _GROUP = "239.255.46.25"
 _PORT = 49626
@@ -16,7 +17,8 @@ _NONCE_SIZE = 16
 
 class DiscoveryResponder:
     def __init__(
-        self, address: str, port: int, certificate_sha256: str, *, offers_copy: bool = False
+        self, address: str, port: int, certificate_sha256: str, *,
+        offers_copy: bool = False, interface_index: int | None = None,
     ) -> None:
         self._queries = (_QUERY, _COPY_QUERY) if offers_copy else (_QUERY,)
         fingerprint = bytes.fromhex(certificate_sha256)
@@ -30,6 +32,8 @@ class DiscoveryResponder:
             membership = socket.inet_aton(_GROUP) + socket.inet_aton(address)
             self._receive.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
             self._receive.settimeout(0.25)
+            if interface_index is not None:
+                pin_ipv4_interface(self._reply, interface_index)
             self._reply.bind((address, 0))
             self._thread = threading.Thread(target=self._serve, name="crown-discovery", daemon=True)
             self._thread.start()

@@ -455,7 +455,7 @@ wheels = [
 
 [[package]]
 name = "personal-finance-local"
-version = "0.2.0.dev147"
+version = "0.2.0.dev148"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },

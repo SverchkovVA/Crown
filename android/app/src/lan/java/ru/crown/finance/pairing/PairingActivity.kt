@@ -34,6 +34,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
@@ -66,6 +69,7 @@ private sealed interface PairScreen {
         val computer: PairedComputer,
         val address: String = computer.addressText(),
         val searching: Boolean = true,
+        val found: Boolean? = null,
         val edited: Boolean = false,
         val error: String? = null,
     ) : PairScreen
@@ -189,7 +193,7 @@ internal class PairingActivity : ComponentActivity() {
 
     private fun connect(invite: PairingInvite) {
         if (connection != null) return
-        val link = PairingConnection(invite.computer)
+        val link = PairingConnection(applicationContext, invite.computer)
         val localAgreement = CompletableDeferred<Unit>()
         connection = link
         agreement = localAgreement
@@ -208,6 +212,8 @@ internal class PairingActivity : ComponentActivity() {
                 screen = PairScreen.Failed("Срок приглашения истёк. Покажите новый QR-код на компьютере.")
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (problem: LocalNetworkUnavailable) {
+                screen = PairScreen.Failed(problem.message.orEmpty())
             } catch (_: SSLHandshakeException) {
                 screen = PairScreen.Failed("Не удалось подтвердить компьютер по QR-коду. Покажите новый код.")
             } catch (_: Exception) {
@@ -237,7 +243,7 @@ internal class PairingActivity : ComponentActivity() {
         screen = PairScreen.Retry(computer)
         discovery = lifecycleScope.launch {
             val found = try {
-                withContext(Dispatchers.IO) { findComputer(computer) }
+                withContext(Dispatchers.IO) { findComputer(applicationContext, computer) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -248,6 +254,7 @@ internal class PairingActivity : ComponentActivity() {
                 screen = active.copy(
                     address = if (active.edited) active.address else found ?: active.address,
                     searching = false,
+                    found = found != null,
                 )
             }
         }
@@ -255,7 +262,11 @@ internal class PairingActivity : ComponentActivity() {
 
     private fun editAddress(value: String) {
         val active = screen as? PairScreen.Retry ?: return
-        screen = active.copy(address = value.take(21), edited = true, error = null)
+        discovery?.cancel()
+        discovery = null
+        screen = active.copy(
+            address = value.take(21), searching = false, found = null, edited = true, error = null,
+        )
     }
 
     private fun retryState(computer: PairedComputer, address: String): PairScreen.Retry {
@@ -273,7 +284,7 @@ internal class PairingActivity : ComponentActivity() {
             screen = retry.copy(error = "Введите адрес с портом, который Crown показывает на компьютере.")
             return
         }
-        val link = PairingConnection(target)
+        val link = PairingConnection(applicationContext, target)
         connection = link
         screen = PairScreen.Connecting
         request = lifecycleScope.launch {
@@ -283,6 +294,8 @@ internal class PairingActivity : ComponentActivity() {
                 screen = PairScreen.Complete(fingerprint, registered = false)
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (problem: LocalNetworkUnavailable) {
+                screen = retry.copy(error = problem.message)
             } catch (_: Exception) {
                 screen = retry.copy(
                     error = "Связь не подтверждена. На компьютере выберите этот телефон и нажмите «Проверить связь».",
@@ -303,7 +316,7 @@ internal class PairingActivity : ComponentActivity() {
             screen = retry.copy(error = "Введите адрес с портом, который Crown показывает на компьютере.")
             return
         }
-        val link = PairingConnection(target)
+        val link = PairingConnection(applicationContext, target)
         val approval = CompletableDeferred<Boolean>()
         connection = link
         bookApproval = approval
@@ -334,6 +347,8 @@ internal class PairingActivity : ComponentActivity() {
                     secret.fill('\u0000')
                 }
                 screen = PairScreen.BookSaved(recovery)
+            } catch (problem: LocalNetworkUnavailable) {
+                screen = retry.copy(error = problem.message)
             } catch (_: TimeoutCancellationException) {
                 screen = retry.copy(error = "Время подтверждения истекло. Повторите отправку с компьютера.")
             } catch (cancelled: CancellationException) {
@@ -459,6 +474,7 @@ private fun PairingScreen(
                 OutlinedButton(pictures) { Text("Выбрать изображение") }
                 if (computers.isNotEmpty()) {
                     Text("Доверенные компьютеры", style = MaterialTheme.typography.titleLarge)
+                    ConnectionStatus("Нет активного соединения")
                     computers.forEach { computer ->
                         OutlinedButton({ openKnown(computer) }) {
                             Text("${computer.address} · ${computer.pin.take(8)}")
@@ -496,11 +512,17 @@ private fun PairingScreen(
                 OutlinedButton(reset) { Text("Отменить") }
             }
             is PairScreen.Retry -> {
-                Text("На компьютере выберите этот телефон и то же действие, что на телефоне.")
-                if (state.searching) {
-                    Text("Ищем компьютер в локальной сети…")
-                    LinearProgressIndicator()
-                }
+                ConnectionStatus(
+                    when {
+                        state.error != null -> "Связь не подтверждена"
+                        state.searching -> "Ищем компьютер…"
+                        state.found == true -> "Компьютер найден"
+                        state.found == false -> "Компьютер не найден"
+                        else -> "Нет активного соединения"
+                    },
+                )
+                Text("Выберите одно и то же действие на телефоне и компьютере.")
+                if (state.searching) LinearProgressIndicator()
                 OutlinedTextField(
                     state.address, editAddress, label = { Text("Адрес компьютера") },
                     singleLine = true,
@@ -524,6 +546,7 @@ private fun PairingScreen(
             is PairScreen.BookOffer -> {
                 Text("Входящая копия книги", style = MaterialTheme.typography.titleLarge)
                 Text(state.title)
+                ConnectionStatus("Ожидает вашего решения")
                 var password by remember { mutableStateOf("") }
                 var confirmation by remember { mutableStateOf("") }
                 SecretField(password, { password = it }, "Новая парольная фраза", busy = false)
@@ -562,3 +585,16 @@ private fun PairingScreen(
         }
     }
 }
+
+@Composable
+internal fun ConnectionStatus(text: String) {
+    Surface(
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Text(text, Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelLarge)
+    }
+}
+

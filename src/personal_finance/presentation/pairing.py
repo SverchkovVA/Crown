@@ -20,7 +20,7 @@ from personal_finance.infrastructure.pairing.server import (
     BookExchange, BookOffer, PairingPhase, PairingServer,
 )
 from personal_finance.infrastructure.pairing.trusted_devices import TrustedDevices
-from personal_finance.infrastructure.pairing.windows_addresses import private_windows_addresses
+from personal_finance.infrastructure.pairing.windows_addresses import windows_lan_addresses
 
 
 class PairingPane(QWidget):
@@ -56,6 +56,8 @@ class PairingPane(QWidget):
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self._connection_status = QLabel("Нет активного соединения")
+        self._connection_status.setObjectName("lanConnectionStatus")
         self.qr = QLabel()
         self.qr.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self.qr.setAccessibleName("QR-код сопряжения")
@@ -77,7 +79,11 @@ class PairingPane(QWidget):
         interfaces.addWidget(self.interface, 1)
         interfaces.addWidget(self.refresh_button)
         layout.addLayout(interfaces)
-        layout.addWidget(QLabel("Доверенные телефоны"))
+        device_header = QHBoxLayout()
+        device_header.addWidget(QLabel("Доверенные телефоны"))
+        device_header.addStretch()
+        device_header.addWidget(self._connection_status)
+        layout.addLayout(device_header)
         peers = QHBoxLayout()
         peers.addWidget(self.peer, 1)
         peers.addWidget(self.check_button)
@@ -268,8 +274,11 @@ class PairingPane(QWidget):
     def _refresh_interfaces(self) -> None:
         selected = self.interface.currentData()
         self.interface.clear()
-        for address in private_windows_addresses():
-            self.interface.addItem(address, address)
+        for adapter in windows_lan_addresses():
+            self.interface.addItem(f"{adapter.label} · {adapter.address}", adapter.address)
+            self.interface.setItemData(
+                self.interface.count() - 1, adapter.interface_index, Qt.ItemDataRole.UserRole + 1
+            )
         index = self.interface.findData(selected)
         if index >= 0:
             self.interface.setCurrentIndex(index)
@@ -345,7 +354,8 @@ class PairingPane(QWidget):
         exchange: BookExchange | None = None,
     ) -> None:
         address = self.interface.currentData()
-        if self._server is not None or not isinstance(address, str):
+        interface_index = self.interface.currentData(Qt.ItemDataRole.UserRole + 1)
+        if self._server is not None or not isinstance(address, str) or not isinstance(interface_index, int):
             if book is not None:
                 book.clear()
             if exchange is not None:
@@ -354,7 +364,7 @@ class PairingPane(QWidget):
         try:
             self._server = PairingServer(
                 address, self._registry, known_peer=known_peer, book=book,
-                receive_book=receive_book, exchange=exchange,
+                receive_book=receive_book, exchange=exchange, interface_index=interface_index,
             )
             if known_peer is None:
                 self._show_invitation()
@@ -373,7 +383,8 @@ class PairingPane(QWidget):
             try:
                 invitation = self._server.invitation
                 self._discovery = DiscoveryResponder(
-                    address, invitation.port, invitation.certificate_sha256, offers_copy=book is not None
+                    address, invitation.port, invitation.certificate_sha256,
+                    offers_copy=book is not None, interface_index=interface_index,
                 )
             except OSError:
                 self._discovery = None
@@ -437,6 +448,7 @@ class PairingPane(QWidget):
         self.start_button.show()
         self.interface.setEnabled(True)
         self.refresh_button.setEnabled(True)
+        self._connection_status.setText("Нет активного соединения")
         self.status.setText("Покажите новый QR-код, когда телефон будет готов.")
         self._refresh_devices()
 
@@ -454,6 +466,7 @@ class PairingPane(QWidget):
         status = server.status()
         left = server.seconds_left()
         if status.phase is PairingPhase.WAITING:
+            self._connection_status.setText("Ожидаем телефон")
             hint = (
                 "Откройте QR штатной камерой и нажмите на подсказку. "
                 "QR также можно считать из экрана подключения Crown."
@@ -480,10 +493,12 @@ class PairingPane(QWidget):
                         f"Адрес · {server.invitation.address}:{server.invitation.port}.")
             self.status.setText(f"{hint} Осталось {left} с.")
         elif status.phase is PairingPhase.INCOMING:
+            self._connection_status.setText("Копия ждёт подтверждения")
             self.approve_button.setText("Принять копию")
             self.approve_button.setVisible(not status.local_approval)
             self.status.setText(f"Телефон предлагает книгу «{status.title}». Осталось {left} с.")
         elif status.phase is PairingPhase.COPYING:
+            self._connection_status.setText("Передача данных")
             self.approve_button.hide()
             self.status.setText(
                 "Обмениваемся изменениями…" if server.exchange is not None
@@ -491,6 +506,7 @@ class PairingPane(QWidget):
                 else f"Телефон получает и сохраняет книгу. Осталось {left} с."
             )
         elif status.phase is PairingPhase.VERIFY:
+            self._connection_status.setText("Сверка кода")
             self.qr.clear()
             self.qr.hide()
             self._legacy_qr.hide()
@@ -515,6 +531,10 @@ class PairingPane(QWidget):
                     if server.book is not None else "Подключение прервано. Попробуйте ещё раз."
                 ),
             }
+            if status.phase is PairingPhase.EXPIRED:
+                self._connection_status.setText("Телефон не подключился")
+            elif status.phase is PairingPhase.INTERRUPTED:
+                self._connection_status.setText("Соединение прервано")
             self.status.setText(status.message or messages[status.phase])
 
     @staticmethod

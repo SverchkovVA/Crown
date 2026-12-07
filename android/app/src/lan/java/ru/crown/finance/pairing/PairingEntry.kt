@@ -24,11 +24,11 @@ internal suspend fun watchCopyOffers(activity: ComponentActivity) {
             val offer = withContext(Dispatchers.IO) {
                 try {
                     registry.computers().firstNotNullOfOrNull { computer ->
-                        val address = findComputer(computer, copyOnly = true) ?: return@firstNotNullOfOrNull null
+                        val address = findComputer(activity, computer, copyOnly = true) ?: return@firstNotNullOfOrNull null
                         val target = PairedComputer.parse("$address:${computer.pin}")
                         if (target == lastOffer) return@firstNotNullOfOrNull null
                         try {
-                            PairingConnection(target).use { it.checkBookOffer() }
+                            PairingConnection(activity.applicationContext, target).use { it.checkBookOffer() }
                             target
                         } catch (_: IOException) {
                             null

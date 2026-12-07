@@ -66,6 +66,7 @@ internal fun BookPairingPermissions(
     val list = permissions.orEmpty()
     if (list.isNotEmpty()) {
         Text("Доступ к открытой книге", style = MaterialTheme.typography.titleLarge)
+        ConnectionStatus(if (sending) "Идёт обмен с компьютером" else "Нет активного соединения")
         for ((computer, allowed) in list) {
             val label = "${computer.address} · ${computer.pin.take(8)}"
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -131,11 +132,11 @@ internal fun BookPairingPermissions(
                                 computer.pin == target.pin && allowed
                             }
                             val found = endpoint.ifEmpty {
-                                findComputer(target) ?: target.addressText()
+                                findComputer(context, target) ?: target.addressText()
                             }
                             val desktop = PairedComputer.parse(found + ":" + target.pin)
                             check(allowed())
-                            PairingConnection(desktop).use { link ->
+                            PairingConnection(context, desktop).use { link ->
                                 active.set(link)
                                 try {
                                     if (snapshot != null && actions != null) {
@@ -154,6 +155,8 @@ internal fun BookPairingPermissions(
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
+                } catch (problem: LocalNetworkUnavailable) {
+                    error = problem.message
                 } catch (problem: IllegalArgumentException) {
                     error = problem.message ?: "Проверьте адрес и состав книги."
                 } catch (_: Exception) {
@@ -168,7 +171,6 @@ internal fun BookPairingPermissions(
             OutlinedButton({ start(true) }, enabled = enabled && !sending) { Text("Синхронизировать") }
         }
         OutlinedButton({ start(false) }, enabled = enabled && !sending) { Text("Отправить новую копию") }
-        if (sending) Text("Ожидаем подтверждения Windows…")
     }
     if (syncActions != null) {
         OutlinedButton(
