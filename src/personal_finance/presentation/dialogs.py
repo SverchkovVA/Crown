@@ -4,7 +4,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from platformdirs import user_data_dir
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QHideEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -15,7 +16,6 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from personal_finance.domain.errors import ValidationError
 from personal_finance.domain.models import validate_name
 from personal_finance.infrastructure.security.keys import validate_password
+from personal_finance.presentation.inline_forms import containing_panel, form_warning
 
 
 def library_directory() -> Path:
@@ -36,21 +37,32 @@ class NameDialog(QInputDialog):
         try:
             validate_name(self.textValue())
         except ValidationError as exc:
-            QMessageBox.warning(self, "Проверьте название", str(exc))
+            form_warning(self, "Проверьте название", str(exc))
             return
         super().accept()
 
 
 class CreateDialog(QDialog):
-    def __init__(self, parent: QWidget | None = None, *, restoring: bool = False) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        restoring: bool = False,
+        receiving: bool = False,
+        directory: Path | None = None,
+    ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Восстановить книгу" if restoring else "Создать финансовую книгу")
-        self._restoring = restoring
+        self.setWindowTitle(
+            "Получить копию с телефона" if receiving else (
+                "Восстановить книгу" if restoring else "Создать финансовую книгу"
+            )
+        )
+        self._restoring = restoring or receiving
         self.setMinimumWidth(580)
         layout = QVBoxLayout(self)
         introduction = QLabel(
             "Копия будет восстановлена в новую папку. Исходные книги сохранятся."
-            if restoring
+            if restoring or receiving
             else "Название и справочники хранятся в зашифрованной базе на этом устройстве."
         )
         introduction.setWordWrap(True)
@@ -58,9 +70,10 @@ class CreateDialog(QDialog):
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         self.name = QLineEdit("Личные финансы")
-        if not restoring:
+        if not self._restoring:
             form.addRow("Название", self.name)
-        self.path = QLineEdit(str(library_directory() / f"book-{uuid4().hex[:8]}.pfvault"))
+        root = directory if directory is not None else library_directory()
+        self.path = QLineEdit(str(root / f"book-{uuid4().hex[:8]}.pfvault"))
         browse = QPushButton("Выбрать…")
         browse.clicked.connect(self._choose_parent)
         row = QHBoxLayout()
@@ -73,10 +86,10 @@ class CreateDialog(QDialog):
             form.addRow("Пароль резервной копии", self.backup_password)
         self.password = QLineEdit()
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.password.setPlaceholderText("Парольная фраза от 12 символов")
+        self.password.setPlaceholderText("Введите парольную фразу")
         self.confirm = QLineEdit()
         self.confirm.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow("Новая парольная фраза" if restoring else "Парольная фраза", self.password)
+        form.addRow("Новая парольная фраза" if self._restoring else "Парольная фраза", self.password)
         form.addRow("Повторите фразу", self.confirm)
         layout.addLayout(form)
         note = QLabel("Сохраните пароль отдельно. После создания будет показан код восстановления.")
@@ -86,7 +99,7 @@ class CreateDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText(
-            "Восстановить" if restoring else "Создать книгу"
+            "Продолжить" if receiving else ("Восстановить" if restoring else "Создать книгу")
         )
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
         buttons.accepted.connect(self._validate)
@@ -94,7 +107,10 @@ class CreateDialog(QDialog):
         layout.addWidget(buttons)
 
     def _choose_parent(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Папка для новой книги")
+        parent = Path(self.path.text()).parent
+        folder = QFileDialog.getExistingDirectory(
+            self, "Папка для новой книги", str(parent) if parent.is_dir() else ""
+        )
         if folder:
             self.path.setText(str(Path(folder) / f"book-{uuid4().hex[:8]}.pfvault"))
 
@@ -108,7 +124,7 @@ class CreateDialog(QDialog):
             if not self.path.text().strip() or Path(self.path.text()).exists():
                 raise ValidationError("Укажите новое имя папки книги.")
         except ValidationError as exc:
-            QMessageBox.warning(self, "Проверьте ввод", str(exc))
+            form_warning(self, "Проверьте ввод", str(exc))
             return
         self.accept()
 
@@ -196,9 +212,69 @@ class PasswordDialog(QDialog):
                 if self.password.text() != self.confirm.text():
                     raise ValidationError("Пароли не совпадают.")
             except ValidationError as exc:
-                QMessageBox.warning(self, "Проверьте ввод", str(exc))
+                form_warning(self, "Проверьте ввод", str(exc))
                 return
         self.accept()
+
+
+class ChangePasswordDialog(QDialog):
+    submitted = Signal(str, str)
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Смена парольной фразы")
+        layout = QVBoxLayout(self)
+        hint = QLabel("Код восстановления PF1 продолжит открывать книгу.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        form = QFormLayout()
+        self.current = QLineEdit()
+        self.replacement = QLineEdit()
+        self.confirm = QLineEdit()
+        for title, field in (
+            ("Текущая фраза", self.current),
+            ("Новая фраза", self.replacement),
+            ("Повторите новую фразу", self.confirm),
+        ):
+            field.setEchoMode(QLineEdit.EchoMode.Password)
+            field.setAccessibleName(title)
+            form.addRow(title, field)
+        layout.addLayout(form)
+        layout.addStretch(1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Save).setText("Сменить парольную фразу")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
+        buttons.accepted.connect(self._submit)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self._clear_fields()
+        super().hideEvent(event)
+
+    def _clear_fields(self) -> None:
+        for field in (self.current, self.replacement, self.confirm):
+            field.setText("")
+
+    def _submit(self) -> None:
+        current = self.current.text()
+        replacement = self.replacement.text()
+        try:
+            validate_password(current)
+            validate_password(replacement)
+            if replacement != self.confirm.text():
+                self.confirm.setFocus()
+                raise ValidationError("Новые парольные фразы не совпадают.")
+        except ValidationError as exc:
+            form_warning(self, "Проверьте ввод", str(exc))
+            return
+        self._clear_fields()
+        self.current.setFocus()
+        self.submitted.emit(current, replacement)
 
 
 class RecoveryDialog(QDialog):
@@ -230,3 +306,7 @@ class RecoveryDialog(QDialog):
         saved.toggled.connect(ok.setEnabled)
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
+
+    def reject(self) -> None:
+        if containing_panel(self) is None:
+            super().reject()

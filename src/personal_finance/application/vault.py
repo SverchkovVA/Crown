@@ -3,35 +3,72 @@
 import os
 import secrets
 import tempfile
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 from sqlalchemy.exc import DatabaseError
 from sqlcipher3 import dbapi2 as sqlcipher
 
+from personal_finance.application.bonuses import Bonuses
 from personal_finance.application.catalog import Catalog, utc_now
+from personal_finance.application.classification import Classification
+from personal_finance.application.deposit_scenarios import DepositScenarios
+from personal_finance.application.exporting import Exporting
+from personal_finance.application.importing import Importing
+from personal_finance.application.ledger import Ledger
+from personal_finance.application.ocr_importing import OcrImporting
+from personal_finance.application.organization import Organization
+from personal_finance.application.periods import Periods
+from personal_finance.application.planning_scenarios import PlanningScenarios
 from personal_finance.domain.errors import VaultError
+from personal_finance.domain.ledger import Operation
 from personal_finance.domain.models import validate_name
+from personal_finance.infrastructure.persistence.bonus_repository import SqlBonusRepository
 from personal_finance.infrastructure.persistence.catalog_repository import SqlCatalogRepository
+from personal_finance.infrastructure.persistence.classification_repository import (
+    SqlClassificationRepository,
+)
 from personal_finance.infrastructure.persistence.database import (
     check_database,
     connect_database,
     encrypted_snapshot,
     make_engine,
 )
+from personal_finance.infrastructure.persistence.deposit_scenarios_repository import (
+    SqlDepositScenariosRepository,
+)
+from personal_finance.infrastructure.persistence.export_repository import SqlExportRepository
+from personal_finance.infrastructure.persistence.import_repository import SqlImportRepository
+from personal_finance.infrastructure.persistence.investment_position_repository import (
+    SqlInvestmentPositions,
+)
+from personal_finance.infrastructure.persistence.ledger_repository import SqlLedgerRepository
+from personal_finance.infrastructure.persistence.market_quote_cache import SqlMarketQuoteCache
 from personal_finance.infrastructure.persistence.migration_runner import (
     initialize_schema,
-    require_current_schema,
+    supported_schema,
+)
+from personal_finance.infrastructure.persistence.ocr_repository import SqlOcrRepository
+from personal_finance.infrastructure.persistence.ocr_settings_repository import SqlOcrSettings
+from personal_finance.infrastructure.persistence.organization_repository import (
+    SqlOrganizationRepository,
+)
+from personal_finance.infrastructure.persistence.period_repository import SqlPeriodRepository
+from personal_finance.infrastructure.persistence.planning_scenarios_repository import (
+    SqlPlanningScenariosRepository,
 )
 from personal_finance.infrastructure.security.keys import (
     MAX_MANIFEST_BYTES,
     make_manifest,
+    replace_password_wrapper,
     unlock_manifest,
 )
+from personal_finance.infrastructure.security.manifest_file import read_key_file, replace_key_file
 
 
 def write_private(path: Path, contents: bytes) -> None:
@@ -80,7 +117,15 @@ class VaultSession:
         self.mutex = RLock()
         self.engine = make_engine(self.database_path, self.backup_key)
         try:
-            require_current_schema(self.engine)
+            self.schema_revision = supported_schema(self.engine)
+            self.supports_corporate_events = self.schema_revision in ("0018", "0019")
+            self.market_quote_cache = (
+                SqlMarketQuoteCache(self.engine, book_id, self.mutex)
+                if self.schema_revision == "0019"
+                else None
+            )
+            features_revision = "0017" if self.supports_corporate_events else self.schema_revision
+            self.supports_payment_calendars = features_revision in ("0016", "0017")
             with self.engine.connect() as connection:
                 book = connection.execute(text("SELECT id,name FROM books")).one()
                 if book.id != book_id:
@@ -89,8 +134,235 @@ class VaultSession:
                 self.replica_id: str = connection.execute(
                     text("SELECT replica_id FROM local_state WHERE id=1")
                 ).scalar_one()
-            self.catalog = Catalog(
-                SqlCatalogRepository(self.engine, book_id, self.replica_id, self.mutex)
+            self._catalog_repository = SqlCatalogRepository(
+                self.engine, book_id, self.replica_id, self.mutex
+            )
+            self.catalog = Catalog(self._catalog_repository)
+            ledger_repository = (
+                SqlLedgerRepository(
+                    self.engine,
+                    book_id,
+                    self.replica_id,
+                    self.mutex,
+                    supports_splits=features_revision
+                    in (
+                        "0004",
+                        "0005",
+                        "0006",
+                        "0007",
+                        "0008",
+                        "0009",
+                        "0010",
+                        "0011",
+                        "0012",
+                        "0013",
+                        "0014",
+                        "0015",
+                        "0016",
+                        "0017",
+                    ),
+                    supports_refunds=features_revision
+                    in (
+                        "0005",
+                        "0006",
+                        "0007",
+                        "0008",
+                        "0009",
+                        "0010",
+                        "0011",
+                        "0012",
+                        "0013",
+                        "0014",
+                        "0015",
+                        "0016",
+                        "0017",
+                    ),
+                    supports_periods=features_revision
+                    in (
+                        "0006",
+                        "0007",
+                        "0008",
+                        "0009",
+                        "0010",
+                        "0011",
+                        "0012",
+                        "0013",
+                        "0014",
+                        "0015",
+                        "0016",
+                        "0017",
+                    ),
+                    supports_tags=features_revision
+                    in (
+                        "0007",
+                        "0008",
+                        "0009",
+                        "0010",
+                        "0011",
+                        "0012",
+                        "0013",
+                        "0014",
+                        "0015",
+                        "0016",
+                        "0017",
+                    ),
+                )
+                if features_revision
+                in (
+                    "0003",
+                    "0004",
+                    "0005",
+                    "0006",
+                    "0007",
+                    "0008",
+                    "0009",
+                    "0010",
+                    "0011",
+                    "0012",
+                    "0013",
+                    "0014",
+                    "0015",
+                    "0016",
+                    "0017",
+                )
+                else None
+            )
+            self._ledger_repository = ledger_repository
+            self.ledger = Ledger(ledger_repository) if ledger_repository is not None else None
+            self.exporting = (
+                Exporting(
+                    SqlExportRepository(self.engine, book_id, self.mutex, ledger_repository),
+                    book_id,
+                    root,
+                    self.mutex,
+                    self.ensure_open,
+                )
+                if ledger_repository is not None
+                else None
+            )
+            self.importing = (
+                Importing(SqlImportRepository(self.engine, book_id, self.mutex, ledger_repository))
+                if features_revision
+                in ("0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017")
+                and ledger_repository is not None
+                else None
+            )
+            self.periods = (
+                Periods(SqlPeriodRepository(self.engine, book_id, self.replica_id, self.mutex))
+                if features_revision
+                in (
+                    "0006",
+                    "0007",
+                    "0008",
+                    "0009",
+                    "0010",
+                    "0011",
+                    "0012",
+                    "0013",
+                    "0014",
+                    "0015",
+                    "0016",
+                    "0017",
+                )
+                else None
+            )
+            self.organization = (
+                Organization(
+                    SqlOrganizationRepository(self.engine, book_id, self.replica_id, self.mutex)
+                )
+                if features_revision
+                in (
+                    "0007",
+                    "0008",
+                    "0009",
+                    "0010",
+                    "0011",
+                    "0012",
+                    "0013",
+                    "0014",
+                    "0015",
+                    "0016",
+                    "0017",
+                )
+                else None
+            )
+            self.classification = (
+                Classification(
+                    SqlClassificationRepository(self.engine, book_id, self.replica_id, self.mutex),
+                    self.mutex,
+                    self.ensure_open,
+                )
+                if features_revision
+                in ("0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017")
+                else None
+            )
+            ocr_repository = (
+                SqlOcrRepository(
+                    self.engine,
+                    book_id,
+                    self.mutex,
+                    ledger_repository,
+                    supports_batches=features_revision
+                    in ("0011", "0012", "0013", "0014", "0015", "0016", "0017"),
+                    supports_universal=features_revision
+                    in (
+                        "0012",
+                        "0013",
+                        "0014",
+                        "0015",
+                        "0016",
+                        "0017",
+                    ),
+                )
+                if features_revision
+                in ("0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017")
+                and ledger_repository is not None
+                else None
+            )
+            self.ocr_importing = (
+                OcrImporting(ocr_repository) if ocr_repository is not None else None
+            )
+            self.ocr_settings = (
+                SqlOcrSettings(self.engine, book_id, self.mutex, ocr_repository)
+                if features_revision in ("0011", "0012", "0013", "0014", "0015", "0016", "0017")
+                and ocr_repository is not None
+                else None
+            )
+            self.deposit_scenarios = (
+                DepositScenarios(
+                    SqlDepositScenariosRepository(self.engine, book_id, self.replica_id, self.mutex)
+                )
+                if features_revision in ("0013", "0014", "0015", "0016", "0017")
+                else None
+            )
+            self.bonuses = (
+                Bonuses(SqlBonusRepository(self.engine, book_id, self.replica_id, self.mutex))
+                if features_revision in ("0014", "0015", "0016", "0017")
+                else None
+            )
+            self.planning_scenarios = (
+                PlanningScenarios(
+                    SqlPlanningScenariosRepository(
+                        self.engine,
+                        book_id,
+                        self.replica_id,
+                        self.mutex,
+                        supports_calendars=self.supports_payment_calendars,
+                    )
+                )
+                if features_revision in ("0015", "0016", "0017")
+                else None
+            )
+            self.investment_positions = (
+                SqlInvestmentPositions(
+                    self.engine,
+                    book_id,
+                    self.replica_id,
+                    self.mutex,
+                    allow_corporate_events=self.supports_corporate_events,
+                )
+                if features_revision == "0017"
+                else None
             )
         except Exception:
             self.engine.dispose()
@@ -99,6 +371,59 @@ class VaultSession:
     def ensure_open(self) -> None:
         if self._closed:
             raise VaultError("Книга закрыта.")
+
+    def change_password(self, current: str, replacement: str) -> None:
+        with self.mutex:
+            self.ensure_open()
+            if self._lock is None or not self._lock.is_locked:
+                raise VaultError("Откройте книгу в обычном режиме для смены парольной фразы.")
+            manifest = self.root / "data" / "key.json"
+            try:
+                previous = read_key_file(manifest)
+                updated = replace_password_wrapper(
+                    previous,
+                    current,
+                    replacement,
+                    expected_book_id=self.book_id,
+                    expected_key=self._key,
+                )
+                replace_key_file(manifest, previous, updated)
+            except OSError as exc:
+                raise VaultError("Не удалось обновить ключевой файл книги.") from exc
+            try:
+                sync_directory(manifest.parent)
+            except OSError as exc:
+                raise VaultError(
+                    "Парольная фраза заменена. Устройство не подтвердило запись каталога."
+                ) from exc
+
+    def add_copied_catalog_record(
+        self, kind: str, fields: Mapping[str, str | None], entity: str, revision: str,
+        *, connection: Connection | None = None,
+    ) -> None:
+        self.ensure_open()
+        if connection is None:
+            self._catalog_repository.create_revision(kind, fields, None, copied_ids=(entity, revision))
+        else:
+            self._catalog_repository.create_in_transaction(connection, kind, fields, None, (entity, revision))
+
+    def add_copied_operation(
+        self, connection: Connection, operation: Operation, parent: str | None, recorded_at: str | None,
+        *, validate_state: bool = False, resolving: bool = False,
+    ) -> None:
+        self.ensure_open()
+        if self._ledger_repository is None:
+            raise VaultError("В открытой книге нет финансового журнала.")
+        self._ledger_repository.add_copied_operation(
+            connection, operation, parent, recorded_at, validate_state=validate_state, resolving=resolving,
+        )
+
+    def read_operation_history(self, connection: Connection, operation_id: str) -> list[Operation]:
+        """Читает версии в транзакции снимка открытой книги."""
+        self.ensure_open()
+        if self._ledger_repository is None:
+            raise VaultError("В открытой книге нет финансового журнала.")
+        return self._ledger_repository.history_in_transaction(connection, operation_id)
 
     def check_integrity(self) -> None:
         with self.mutex:
@@ -122,6 +447,30 @@ class VaultSession:
             if bad or unfinished or missing_changes:
                 raise VaultError("Проверка истории изменений не пройдена.")
             self.catalog.check_integrity()
+            if self.classification is not None:
+                self.classification.check_integrity()
+            if self.organization is not None:
+                self.organization.check_integrity()
+            if self.periods is not None:
+                self.periods.check_integrity()
+            if self.ledger is not None:
+                self.ledger.check_integrity()
+            if self.importing is not None:
+                self.importing.check_integrity()
+            if self.ocr_importing is not None:
+                self.ocr_importing.check_integrity()
+            if self.ocr_settings is not None:
+                self.ocr_settings.check_integrity()
+            if self.deposit_scenarios is not None:
+                self.deposit_scenarios.check_integrity()
+            if self.bonuses is not None:
+                self.bonuses.check_integrity()
+            if self.planning_scenarios is not None:
+                self.planning_scenarios.check_integrity()
+            if self.investment_positions is not None:
+                self.investment_positions.check_integrity()
+            if self.market_quote_cache is not None:
+                self.market_quote_cache.check_integrity()
 
     def snapshot(self, target: Path) -> None:
         with self.mutex:
@@ -188,7 +537,13 @@ def open_vault(root: Path, credential: str, *, recovery: bool = False) -> VaultS
         raise
 
 
-def create_vault(destination: Path, name: str, password: str) -> tuple[VaultSession, str]:
+def create_vault(
+    destination: Path,
+    name: str,
+    password: str,
+    *,
+    prepare: Callable[[VaultSession], None] | None = None,
+) -> tuple[VaultSession, str]:
     destination = destination.absolute()
     name = validate_name(name)
     if destination.exists():
@@ -227,7 +582,10 @@ def create_vault(destination: Path, name: str, password: str) -> tuple[VaultSess
             engine.dispose()
         staged_session = VaultSession(staged_root, book_id, key)
         try:
-            staged_session.catalog.seed()
+            if prepare is None:
+                staged_session.catalog.seed()
+            else:
+                prepare(staged_session)
             staged_session.check_integrity()
         finally:
             staged_session.close()
