@@ -513,17 +513,18 @@ internal class BookSession(
         }
     }
 
-    private suspend fun requireLinkedOpeningDates(operation: Operation) {
+    private suspend fun validateLinkedOperation(operation: Operation) {
         if (!db.openHelper.writableDatabase.hasSyncTable("lan_book_origin")) return
         val openings = dao.openingOperations(operation.accountId, operation.destinationId)
             .associate { it.accountId to LocalDate.parse(it.date) }
         operation.requireOpeningDates(openings)
+        operation.requireWindowsCategories()
     }
 
     suspend fun addOperation(operation: Operation) = db.withTransaction {
         require(operation.kind != OperationKind.Opening)
         requireOpenDates(db.control().periods(), operation.date)
-        requireLinkedOpeningDates(operation)
+        validateLinkedOperation(operation)
         validateCategory(operation)
         checkRefundSource(operation)
         val retained = if (operation.kind == OperationKind.Refund) history().single { it.id == operation.refundOf }.current.value else null
@@ -542,7 +543,7 @@ internal class BookSession(
         val next = replacement ?: current
         requireOpenDates(db.control().periods(), current.date, next.date)
         if (replacement != null) {
-            requireLinkedOpeningDates(next)
+            validateLinkedOperation(next)
             checkRefundSource(next)
             val purchase = if (next.kind == OperationKind.Refund) history().single { it.id == next.refundOf }.current.value else null
             catalogs().financialReferences(next, current, purchase)

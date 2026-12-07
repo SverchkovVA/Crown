@@ -56,6 +56,18 @@ internal fun encodeBookForWindows(
     }
 }
 
+internal fun Operation.requireWindowsCategories() {
+    require(feeMinor == 0L || feeCategoryId != null) {
+        "Для обмена с Windows выберите расходную категорию комиссии."
+    }
+    require(kind !in categoryKinds + OperationKind.Refund || categoryId != null || parts.isNotEmpty()) {
+        "Для обмена с Windows выберите категорию дохода, расхода или возврата."
+    }
+    require(parts.all { it.categoryId != null }) {
+        "Для обмена с Windows укажите категорию каждой части операции."
+    }
+}
+
 internal fun buildSourceHistory(
     bookId: String,
     ledger: BackupLedger,
@@ -68,13 +80,16 @@ internal fun buildSourceHistory(
     val knownPurchases = mutableMapOf<Pair<String, String>, String>()
     for (row in rows) {
         val value = row.value
-        require(value.feeMinor == 0L || value.feeCategoryId != null) {
-            "В истории есть перевод с комиссией без расходной категории."
+        try {
+            value.requireWindowsCategories()
+        } catch (problem: IllegalArgumentException) {
+            val source = if (row.recordedAt == null) "исходная запись" else "исправление"
+            throw IllegalArgumentException(
+                "В истории операции от ${value.date} есть версия без категории ($source). " +
+                    "Обмен требует категорий во всех версиях.",
+                problem,
+            )
         }
-        require(value.kind !in categoryKinds + OperationKind.Refund || value.categoryId != null || value.parts.isNotEmpty()) {
-            "Для переноса в Windows назначьте категории доходам, расходам и возвратам."
-        }
-        require(value.parts.all { it.categoryId != null }) { "В книге есть часть операции без категории." }
         val index = ordinals.getOrDefault(value.id, 0)
         ordinals[value.id] = index + 1
         val saved = origins.versions[value.id to index]
