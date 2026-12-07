@@ -324,13 +324,18 @@ internal class BookSession(
             val store = db.openHelper.writableDatabase
             val sections = unsupportedTransferSections(store)
             require(sections.isEmpty()) { "Перенос пока не поддерживает: " + sections.sorted().joinToString() + "." }
-            portableSnapshot(store, backupLedger()).payload
+            val ledger = backupLedger()
+            ledger.requirePortableOpeningDates()
+            portableSnapshot(store, ledger).payload
         }
     }
 
     suspend fun syncSnapshot(): BookSyncSnapshot = withContext(Dispatchers.IO) {
         db.withTransaction {
-            portableSnapshot(db.openHelper.writableDatabase, backupLedger())
+            val store = db.openHelper.writableDatabase
+            val ledger = backupLedger()
+            if (!store.hasSyncTable("lan_book_origin")) ledger.requirePortableOpeningDates()
+            portableSnapshot(store, ledger)
         }
     }
 
@@ -508,9 +513,17 @@ internal class BookSession(
         }
     }
 
+    private suspend fun requireLinkedOpeningDates(operation: Operation) {
+        if (!db.openHelper.writableDatabase.hasSyncTable("lan_book_origin")) return
+        val openings = dao.openingOperations(operation.accountId, operation.destinationId)
+            .associate { it.accountId to LocalDate.parse(it.date) }
+        operation.requireOpeningDates(openings)
+    }
+
     suspend fun addOperation(operation: Operation) = db.withTransaction {
         require(operation.kind != OperationKind.Opening)
         requireOpenDates(db.control().periods(), operation.date)
+        requireLinkedOpeningDates(operation)
         validateCategory(operation)
         checkRefundSource(operation)
         val retained = if (operation.kind == OperationKind.Refund) history().single { it.id == operation.refundOf }.current.value else null
@@ -529,6 +542,7 @@ internal class BookSession(
         val next = replacement ?: current
         requireOpenDates(db.control().periods(), current.date, next.date)
         if (replacement != null) {
+            requireLinkedOpeningDates(next)
             checkRefundSource(next)
             val purchase = if (next.kind == OperationKind.Refund) history().single { it.id == next.refundOf }.current.value else null
             catalogs().financialReferences(next, current, purchase)

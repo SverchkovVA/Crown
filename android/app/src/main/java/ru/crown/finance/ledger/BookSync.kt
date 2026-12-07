@@ -3,6 +3,7 @@ package ru.crown.finance.ledger
 import androidx.sqlite.db.SupportSQLiteDatabase
 import java.security.MessageDigest
 import java.time.Instant
+import java.time.LocalDate
 import java.time.YearMonth
 
 internal data class SyncVersionOrigin(
@@ -158,6 +159,23 @@ internal fun SupportSQLiteDatabase.inspectSyncInbox(
 }
 
 internal data class BookSyncSnapshot(val family: String, val payload: ByteArray)
+
+internal fun BackupLedger.requirePortableOpeningDates() {
+    val openings = operations.filter { it.kind == OperationKind.Opening }
+        .associate { it.accountId to it.date }
+    for (operation in assembleHistory(operations, revisions)) {
+        val current = operation.current
+        if (!current.cancelled && current.value.kind != OperationKind.Opening) {
+            current.value.requireOpeningDates(openings)
+        }
+    }
+}
+
+internal fun Operation.requireOpeningDates(openings: Map<String, LocalDate>) {
+    require(openings[accountId]?.isAfter(date) != true && openings[destinationId]?.isAfter(date) != true) {
+        "Дата операции раньше начального остатка одного из выбранных счетов."
+    }
+}
 
 internal fun syncCatalog(
     bookId: String, origins: SyncOrigins, local: BackupLedger, incoming: BookCopy,

@@ -74,6 +74,9 @@ internal interface LedgerDao {
     @Query("SELECT * FROM ledger_operations")
     suspend fun operations(): List<OperationRow>
 
+    @Query("SELECT * FROM ledger_operations WHERE kind = 'opening' AND accountId IN (:source, :destination)")
+    suspend fun openingOperations(source: String, destination: String?): List<OperationRow>
+
     @Query("SELECT * FROM ledger_operations WHERE id = :id LIMIT 1")
     suspend fun original(id: String): OperationRow?
 
