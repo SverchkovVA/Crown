@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from html import unescape
+from itertools import islice
 from xml.etree import ElementTree as ET
 
 from personal_finance.domain.errors import ValidationError
@@ -106,7 +107,7 @@ def csv_columns(
 
 
 def _amount(value: str, separator: str) -> Money:
-    value = value.strip()
+    value = value.strip().replace("−", "-")
     pattern = (
         r"[+-]?(?:[0-9]+|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+)(?:"
         + re.escape(separator)
@@ -117,6 +118,150 @@ def _amount(value: str, separator: str) -> Money:
             "Неверная сумма: нужен знак, цифры и не более двух десятичных знаков."
         )
     return Money.parse(value.replace("\u00a0", "").replace("\u202f", ""))
+
+
+@dataclass(frozen=True, slots=True)
+class CsvProposal:
+    columns: tuple[str, ...]
+    selections: tuple[str | None, ...]
+    delimiter: str
+    encoding: str
+    date_format: str
+    decimal_separator: str
+
+
+def _normalized_header(value: str) -> str:
+    return " ".join(value.casefold().replace("ё", "е").split())
+
+
+def _named_column(header: tuple[str, ...], *names: str) -> str | None:
+    for name in names:
+        matches = [column for column in header if _normalized_header(column) == name]
+        if matches:
+            return matches[0] if len(matches) == 1 else None
+    return None
+
+
+def _selected_columns(header: tuple[str, ...]) -> tuple[str | None, ...]:
+    day = _named_column(
+        header,
+        "дата операции",
+        "transaction date",
+        "operation date",
+        "дата",
+        "date",
+        "дата списания",
+        "дата проводки",
+        "posting date",
+    )
+    card_amount = _named_column(
+        header,
+        "сумма в валюте карты",
+        "сумма в валюте счета",
+        "сумма в валюте расчетов",
+        "amount in account currency",
+        "account amount",
+    )
+    amount = card_amount or _named_column(
+        header,
+        "сумма в валюте операции",
+        "сумма операции",
+        "сумма со знаком",
+        "сумма",
+        "transaction amount",
+        "amount",
+    )
+    currency = (
+        _named_column(header, "валюта карты", "валюта счета", "валюта расчетов", "account currency")
+        if card_amount
+        else _named_column(header, "валюта операции", "валюта", "код валюты", "currency")
+    )
+    note = _named_column(
+        header,
+        "описание операции",
+        "описание",
+        "назначение платежа",
+        "примечание",
+        "детали операции",
+        "description",
+        "memo",
+        "payee",
+    )
+    external_id = _named_column(
+        header,
+        "идентификатор операции",
+        "id операции",
+        "transaction id",
+        "fitid",
+        "id",
+    )
+    return day, amount, note, external_id, currency
+
+
+def _date_format(sample: list[list[str]], index: int) -> str:
+    iso = sum(
+        bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", row[index].strip())) for row in sample
+    )
+    dotted = sum(
+        bool(re.fullmatch(r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}", row[index].strip())) for row in sample
+    )
+    return "%Y-%m-%d" if iso > dotted else "%d.%m.%Y"
+
+
+def _decimal_separator(sample: list[list[str]], index: int) -> str:
+    symbols = [
+        match[0]
+        for row in sample
+        if (match := re.search(r"[,.](?=[0-9]{1,2}$)", row[index].strip()))
+    ]
+    return "." if symbols.count(".") > symbols.count(",") else ","
+
+
+def propose_csv(
+    contents: bytes, *, delimiter: str | None = None, encoding: str | None = None
+) -> CsvProposal:
+    """Предлагает формат по заголовку и начальным строкам. Книгу не читает."""
+    _check_bytes(contents)
+    if encoding is None:
+        try:
+            contents.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            encoding = "cp1251"
+        else:
+            encoding = "utf-8-sig"
+    candidates = []
+    first_error = None
+    for separator in (delimiter,) if delimiter is not None else (";", ",", "\t"):
+        try:
+            reader = _csv_reader(contents, separator, encoding)
+            header = tuple(_header(reader))
+        except ValidationError as error:
+            if first_error is None:
+                first_error = error
+            continue
+        sample = []
+        try:
+            for row in islice(reader, 24):
+                if len(row) == len(header):
+                    sample.append(row)
+        except csv.Error:
+            # Структура полного файла проверяется при предпросмотре.
+            pass
+        columns = _selected_columns(header)
+        day, amount = columns[:2]
+        dates = _date_format(sample, header.index(day)) if day is not None else "%d.%m.%Y"
+        decimal = _decimal_separator(sample, header.index(amount)) if amount is not None else ","
+        score = (sum(column is not None for column in columns[:2]), len(sample), len(header))
+        candidates.append(
+            (score, CsvProposal(header, columns, separator, encoding, dates, decimal))
+        )
+    if not candidates:
+        raise first_error or ValidationError("Не удалось определить разделитель CSV.")
+    return max(candidates, key=lambda candidate: candidate[0])[1]
+
+
+def is_ruble(value: str) -> bool:
+    return _normalized_header(value) in {"rub", "643", "₽", "руб", "руб.", "рубль"}
 
 
 def parse_csv(contents: bytes, mapping: CsvMapping) -> ImportDocument:
@@ -143,9 +288,8 @@ def parse_csv(contents: bytes, mapping: CsvMapping) -> ImportDocument:
                         "Число полей не совпадает с заголовком или поле слишком длинное."
                     )
                 data = dict(zip(header, cells, strict=True))
-                if (
-                    mapping.currency_column is not None
-                    and data[mapping.currency_column].strip() != "RUB"
+                if mapping.currency_column is not None and not is_ruble(
+                    data[mapping.currency_column]
                 ):
                     raise ValidationError(
                         "Импорт поддерживает RUB; конвертация валют не выполняется."

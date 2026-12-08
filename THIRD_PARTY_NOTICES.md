@@ -16,6 +16,7 @@
 | PyNaCl / libsodium | Argon2id, AEAD, secretstream | Apache-2.0 / ISC, https://github.com/pyca/pynacl |
 | filelock | Блокировка книги | Unlicense, https://github.com/tox-dev/filelock |
 | platformdirs | Пользовательские каталоги | MIT, https://github.com/tox-dev/platformdirs |
+| pypdf | Локальное чтение текста PDF | BSD-3-Clause, https://pypi.org/project/pypdf/ |
 | PyInstaller | Сборка | GPL с исключением для собранных приложений, https://pyinstaller.org/en/stable/license.html |
 
 SQLCipher: This product includes software developed by Zetetic LLC.

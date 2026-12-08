@@ -12,11 +12,14 @@ from personal_finance.domain.imports import (
     ImportResult,
     ImportSelection,
 )
+from personal_finance.infrastructure.importing.pdf_statement import parse_pdf
 from personal_finance.infrastructure.importing.statements import (
     CsvMapping,
+    CsvProposal,
     csv_columns,
     parse_csv,
     parse_ofx,
+    propose_csv,
 )
 
 
@@ -33,8 +36,8 @@ class ImportRepository(Protocol):
 
 
 def read_statement(path: Path) -> bytes:
-    if path.suffix.lower() not in (".csv", ".ofx") or not path.is_file():
-        raise ValidationError("Выберите обычный локальный файл CSV или OFX.")
+    if path.suffix.lower() not in (".csv", ".ofx", ".pdf") or not path.is_file():
+        raise ValidationError("Выберите обычный локальный файл CSV, OFX или PDF.")
     with path.open("rb") as source:
         contents = source.read(MAX_IMPORT_BYTES + 1)
     if not contents or len(contents) > MAX_IMPORT_BYTES:
@@ -51,12 +54,22 @@ class Importing:
         return csv_columns(contents, delimiter, encoding)
 
     @staticmethod
+    def propose_csv(
+        contents: bytes, *, delimiter: str | None = None, encoding: str | None = None
+    ) -> CsvProposal:
+        return propose_csv(contents, delimiter=delimiter, encoding=encoding)
+
+    @staticmethod
     def parse_csv(contents: bytes, mapping: CsvMapping) -> ImportDocument:
         return parse_csv(contents, mapping)
 
     @staticmethod
     def parse_ofx(contents: bytes) -> ImportDocument:
         return parse_ofx(contents)
+
+    @staticmethod
+    def parse_pdf(contents: bytes) -> ImportDocument:
+        return parse_pdf(contents)
 
     def preview(self, document: ImportDocument, account_id: str) -> ImportPreview:
         return self._repository.preview(document, account_id)

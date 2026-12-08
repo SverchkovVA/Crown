@@ -1,6 +1,8 @@
 # Основа сборки каталога приложения. Windows EXE собирается только на Windows.
 from pathlib import Path
 
+from PyInstaller.utils.hooks import copy_metadata
+
 root = Path(SPECPATH).parents[1]
 source = root / "src"
 migrations = source / "personal_finance" / "infrastructure" / "persistence" / "migrations"
@@ -8,6 +10,7 @@ datas = [(str(path), str(path.parent.relative_to(source))) for path in migration
 icons = source / "personal_finance" / "presentation" / "icons"
 datas += [(str(path), str(path.parent.relative_to(source))) for path in icons.rglob("*.svg")]
 datas += [(str(root / "THIRD_PARTY_NOTICES.md"), ".")]
+datas += copy_metadata("pypdf")
 datas += [(str(root / "packaging" / "ocr" / "runtime-candidate.json"), "ocr")]
 legal = root / "docs" / "legal"
 if legal.is_dir():

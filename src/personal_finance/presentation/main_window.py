@@ -47,6 +47,16 @@ from PySide6.QtWidgets import (
 
 from personal_finance import __version__
 from personal_finance.application.analytics import Analytics
+from personal_finance.application.book_restore import restore_book_copy
+from personal_finance.application.book_sync import (
+    PendingSyncReview,
+    SyncSummary,
+    choose_sync_version,
+    inspect_pending_versions,
+    receive_versions,
+    retry_pending_versions,
+)
+from personal_finance.application.book_transfer import SIGNATURE, snapshot_for_android
 from personal_finance.application.classification import (
     PreparedImportCategories,
     prepare_import_categories,
@@ -65,11 +75,6 @@ from personal_finance.application.ocr_cards import (
     OcrHistoryPreview,
 )
 from personal_finance.application.ocr_review import OcrReviewDefaults, suggest_corrections
-from personal_finance.application.book_restore import restore_book_copy
-from personal_finance.application.book_sync import (
-    PendingSyncReview, SyncSummary, choose_sync_version, inspect_pending_versions, receive_versions, retry_pending_versions,
-)
-from personal_finance.application.book_transfer import SIGNATURE, snapshot_for_android
 from personal_finance.application.sync_choices import decode_choices
 from personal_finance.application.sync_preflight import (
     TAG_SECTION,
@@ -258,6 +263,7 @@ from personal_finance.presentation.recurring_payments import (
     PaymentCalendarOptions,
 )
 from personal_finance.presentation.savings_goals import SavingsGoalDialog, SavingsGoalOptions
+from personal_finance.presentation.table_keys import table_key
 from personal_finance.presentation.tables import ACCOUNT_HEADERS, JOURNAL_HEADERS, replace_table
 from personal_finance.presentation.theme import LIGHT_STYLE, ThemeManager
 
@@ -302,6 +308,7 @@ class MainWindow(QMainWindow):
         payment_reminders: PaymentReminderPreferences | None = None,
         market_quote_access: BookQuoteAccess | None = None,
         idle_lock_settings: QSettings | None = None,
+        onboarding_settings: QSettings | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("Личные финансы")
@@ -316,6 +323,11 @@ class MainWindow(QMainWindow):
         assert isinstance(app, QApplication)
         self._idle_lock_settings = (
             idle_lock_settings if idle_lock_settings is not None else QSettings("Crown", "Security")
+        )
+        self._onboarding_settings = (
+            onboarding_settings
+            if onboarding_settings is not None
+            else QSettings("Crown", "Onboarding")
         )
         self._idle_lock_ms = 0
         self._idle_lock_timer = QTimer(self)
@@ -1781,6 +1793,24 @@ class MainWindow(QMainWindow):
             else "Операция OCR и её происхождение сохранены"
         )
 
+    def _first_steps(self, close: Callable[[], None]) -> QFrame:
+        guide = QFrame()
+        guide.setFrameShape(QFrame.Shape.StyledPanel)
+        layout = QVBoxLayout(guide)
+        layout.addWidget(label("Первые шаги", "heading"))
+        for step in (
+            "1. Создайте книгу и сохраните выданный код восстановления.",
+            "2. Добавьте счёт и укажите сумму, которая уже на нём есть.",
+            "3. Запишите первую операцию или откройте «Импорт выписки» в меню «Ещё».",
+        ):
+            layout.addWidget(label(step))
+        layout.addWidget(button("Готово", close), alignment=Qt.AlignmentFlag.AlignLeft)
+        return guide
+
+    def _finish_intro(self) -> None:
+        self._onboarding_settings.setValue("first_steps_seen", True)
+        self.welcome_guide.hide()
+
     def _welcome(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -1806,6 +1836,15 @@ class MainWindow(QMainWindow):
         row.addWidget(button("Открыть книгу", lambda: self.open_book(panel=self._welcome_forms)))
         row.addStretch()
         layout.addLayout(row)
+        self.welcome_guide = self._first_steps(self._finish_intro)
+        self.welcome_guide.setVisible(
+            not self._onboarding_settings.value("first_steps_seen", False, type=bool)
+        )
+        layout.addWidget(self.welcome_guide)
+        layout.addWidget(
+            button("Первые шаги", self.welcome_guide.show),
+            alignment=Qt.AlignmentFlag.AlignLeft,
+        )
         layout.addSpacing(12)
         backup_actions = QHBoxLayout()
         backup_actions.addWidget(
@@ -1970,6 +2009,10 @@ class MainWindow(QMainWindow):
         )
         self.settings_tabs.addTab(self.pairing_pane, "Подключить телефон")
         layout.addWidget(self.settings_tabs, 1)
+        guide = self._first_steps(lambda: guide.hide())
+        guide.hide()
+        layout.addWidget(guide)
+        layout.addWidget(button("Первые шаги", guide.show), alignment=Qt.AlignmentFlag.AlignLeft)
         self.close_book_button = button("Закрыть книгу", self.lock_book)
         self.close_book_button.setObjectName("closeBook")
         layout.addWidget(self.close_book_button)
@@ -1985,9 +2028,7 @@ class MainWindow(QMainWindow):
             if self.session is session:
                 self.pairing_pane.set_book_review(result)
 
-        self._job(
-            lambda: describe_book_transfer(session), show, "Проверка состава открытой книги…"
-        )
+        self._job(lambda: describe_book_transfer(session), show, "Проверка состава открытой книги…")
 
     @Slot()
     def _offer_book_transfer(self) -> None:
@@ -2008,7 +2049,8 @@ class MainWindow(QMainWindow):
                 tag_notice = (
                     "\n\nТеги и правки только тегов останутся в исходной книге. "
                     "Эта копия не будет участвовать в двустороннем обмене с исходной книгой."
-                    if TAG_SECTION in sections else ""
+                    if TAG_SECTION in sections
+                    else ""
                 )
                 answer = QMessageBox.question(
                     self,
@@ -2050,14 +2092,18 @@ class MainWindow(QMainWindow):
         def ready(payload: bytearray) -> None:
             if self.session is session:
                 plain, _ = decode_choices(payload)
-                family = bytes(plain[len(SIGNATURE):len(SIGNATURE) + 16])
+                family = bytes(plain[len(SIGNATURE) : len(SIGNATURE) + 16])
                 if isinstance(plain, bytearray) and plain is not payload:
                     plain[:] = bytes(len(plain))
                 self.pairing_pane.offer_sync(family, payload, session.replica_id, merge)
             else:
                 payload[:] = bytes(len(payload))
 
-        self._job(lambda: snapshot_for_android(session, synchronizing=True), ready, "Подготовка версий книги…")
+        self._job(
+            lambda: snapshot_for_android(session, synchronizing=True),
+            ready,
+            "Подготовка версий книги…",
+        )
 
     @Slot()
     def _retry_book_sync(self) -> None:
@@ -2086,11 +2132,16 @@ class MainWindow(QMainWindow):
             details = [draft.occurred_on.strftime("%d.%m.%Y"), label, format_money(draft.amount)]
             details.append(names.get(draft.account_id, draft.account_id))
             if draft.destination_account_id:
-                details.append("на счёт " + names.get(draft.destination_account_id, draft.destination_account_id))
+                details.append(
+                    "на счёт "
+                    + names.get(draft.destination_account_id, draft.destination_account_id)
+                )
             if draft.category_id:
                 details.append(names.get(draft.category_id, draft.category_id))
             for part in draft.parts:
-                details.append(names.get(part.category_id, part.category_id) + " " + format_money(part.amount))
+                details.append(
+                    names.get(part.category_id, part.category_id) + " " + format_money(part.amount)
+                )
             if draft.fee.minor:
                 category = names.get(draft.fee_category_id or "", "Без категории")
                 details.append(f"комиссия {format_money(draft.fee)} · {category}")
@@ -2107,15 +2158,19 @@ class MainWindow(QMainWindow):
             entries, names = result
             if self.session is not session:
                 return
-            self.pairing_pane.show_pending_items([
-                (
-                    f"{item.reason.capitalize()}\n"
-                    f"В этой книге · {describe(item.local, names)}\n"
-                    f"С другого устройства · {describe(item.incoming, names)}",
-                    (item.incoming.revision_id, item.local.revision_id) if item.can_choose and item.local else None,
-                )
-                for item in entries
-            ])
+            self.pairing_pane.show_pending_items(
+                [
+                    (
+                        f"{item.reason.capitalize()}\n"
+                        f"В этой книге · {describe(item.local, names)}\n"
+                        f"С другого устройства · {describe(item.incoming, names)}",
+                        (item.incoming.revision_id, item.local.revision_id)
+                        if item.can_choose and item.local
+                        else None,
+                    )
+                    for item in entries
+                ]
+            )
 
         self._job(load, ready, "Чтение отложенных версий…")
 
@@ -2132,7 +2187,8 @@ class MainWindow(QMainWindow):
 
         self._job(
             lambda: choose_sync_version(session, incoming, expected, take_incoming=take_incoming),
-            ready, "Сохраняем решение конфликта…",
+            ready,
+            "Сохраняем решение конфликта…",
         )
 
     @Slot(object)
@@ -2430,6 +2486,14 @@ class MainWindow(QMainWindow):
             and self._idle_lock_timer.isActive()
         ):
             self._restart_idle_lock()
+        if (
+            owned
+            and isinstance(watched, QTableView)
+            and isinstance(event, QKeyEvent)
+            and event.type() == QEvent.Type.KeyPress
+            and table_key(watched, event)
+        ):
+            return True
         app = QApplication.instance()
         if not owned or not isinstance(app, QApplication) or app.activeModalWidget() is not None:
             return super().eventFilter(watched, event)
@@ -2548,7 +2612,7 @@ class MainWindow(QMainWindow):
         actions.addWidget(self.ocr_button)
         actions.addStretch()
         self.import_button = button(
-            "Импорт CSV/OFX…", lambda: self.import_statement(panel=self._journal_forms)
+            "Импорт выписки…", lambda: self.import_statement(panel=self._journal_forms)
         )
         self.export_button = button(
             "Экспорт…", lambda: self.export_journal(panel=self._journal_forms)
@@ -2660,7 +2724,7 @@ class MainWindow(QMainWindow):
         self.operation_table.verticalHeader().hide()
         self.operation_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.operation_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.operation_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.operation_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.operation_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
         )
@@ -2686,9 +2750,10 @@ class MainWindow(QMainWindow):
             action.setToolTip(source.toolTip())
 
     def _selected_operation(self) -> Operation | None:
-        if not self.operation_table.selectionModel().hasSelection():
+        selected = self.operation_table.selectionModel().selectedRows()
+        if len(selected) != 1:
             return None
-        row = self.operation_table.currentIndex().row()
+        row = selected[0].row()
         if not 0 <= row < len(self._journal_operations):
             return None
         return self._journal_operations[row]
@@ -2933,7 +2998,7 @@ class MainWindow(QMainWindow):
         if session is None or session.importing is None:
             return
         filename, _ = QFileDialog.getOpenFileName(
-            self, "Выбрать локальную выписку", "", "Выписки (*.csv *.ofx)"
+            self, "Выбрать локальную выписку", "", "Выписки (*.csv *.ofx *.pdf)"
         )
         if not filename:
             return
@@ -2942,7 +3007,11 @@ class MainWindow(QMainWindow):
             panel,
             lambda: read_statement(path),
             lambda contents: self._configure_import(
-                session, path.suffix.lower() == ".csv", contents, panel=panel
+                session,
+                path.suffix.lower() == ".csv",
+                contents,
+                is_pdf=path.suffix.lower() == ".pdf",
+                panel=panel,
             ),
             "Чтение локального файла…",
         )
@@ -2953,6 +3022,7 @@ class MainWindow(QMainWindow):
         is_csv: bool,
         contents: bytes,
         *,
+        is_pdf: bool = False,
         panel: InlineForms | None = None,
     ) -> None:
         if self.session is not session or session.importing is None:
@@ -2960,6 +3030,7 @@ class MainWindow(QMainWindow):
         dialog = ImportOptionsDialog(
             contents,
             is_csv=is_csv,
+            is_pdf=is_pdf,
             accounts=self._account_records,
             categories=session.catalog.categories(),
             allow_rules=session.classification is not None,
@@ -2977,11 +3048,12 @@ class MainWindow(QMainWindow):
                 return
 
             def prepare() -> tuple[ImportPreview, PreparedImportCategories | None]:
-                document = (
-                    service.parse_csv(contents, options.mapping)
-                    if options.mapping is not None
-                    else service.parse_ofx(contents)
-                )
+                if options.mapping is not None:
+                    document = service.parse_csv(contents, options.mapping)
+                elif is_pdf:
+                    document = service.parse_pdf(contents)
+                else:
+                    document = service.parse_ofx(contents)
                 preview = service.preview(document, options.account_id)
                 classification = (
                     session.classification.snapshot()
@@ -3713,6 +3785,7 @@ class MainWindow(QMainWindow):
         self._calendar_reminders.refresh()
 
     def activate_session(self, session: VaultSession, *, show_workspace: bool = True) -> None:
+        self._finish_intro()
         self._calendar_reminders.clear()
         self._clear_action_panels()
         self.ocr_input.reset()

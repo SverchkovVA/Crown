@@ -1,7 +1,7 @@
 from dataclasses import replace
 from datetime import date
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFileDialog, QMessageBox
 
 from personal_finance.application import vault as vault_module
@@ -231,3 +231,35 @@ def test_schema7_keeps_tags_but_import_button_is_disabled(qtbot, tmp_path, monke
         window.lock_book()
     finally:
         old.close()
+
+
+def test_import_shift_range_bulk_keeps_possible_duplicates_unchecked(qtbot, session):
+    dialog = preview_dialog(qtbot, session, duplicate=True)
+    dialog.show()
+    for row, modifiers in (
+        (0, Qt.KeyboardModifier.NoModifier),
+        (1, Qt.KeyboardModifier.ShiftModifier),
+    ):
+        point = dialog.table.visualItemRect(dialog.table.item(row, 2)).center()
+        qtbot.mouseClick(dialog.table.viewport(), Qt.MouseButton.LeftButton, modifiers, pos=point)
+
+    assert len(dialog.table.selectionModel().selectedRows()) == 2
+    assert not dialog.edit_button.isEnabled()
+    dialog.exclude_button.click()
+    assert not dialog._chosen()
+    dialog.include_button.click()
+    assert [value.position for value in dialog._chosen()] == [2]
+
+
+def test_first_steps_can_be_dismissed_and_opened_again(qtbot, tmp_path):
+    settings = QSettings(str(tmp_path / "onboarding.ini"), QSettings.Format.IniFormat)
+    first = MainWindow(onboarding_settings=settings)
+    qtbot.addWidget(first)
+    assert not first.welcome_guide.isHidden()
+    first._finish_intro()
+    first.close()
+    second = MainWindow(onboarding_settings=settings)
+    qtbot.addWidget(second)
+    assert second.welcome_guide.isHidden()
+    second.welcome_guide.show()
+    assert not second.welcome_guide.isHidden()

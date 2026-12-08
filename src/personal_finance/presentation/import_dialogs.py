@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from html import escape
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -63,6 +63,8 @@ class ImportOptions:
     income_category_id: str | None
     mapping: CsvMapping | None
     use_rules: bool = True
+    fallback_expense_id: str | None = None
+    fallback_income_id: str | None = None
 
 
 class ImportOptionsDialog(QDialog):
@@ -71,13 +73,15 @@ class ImportOptionsDialog(QDialog):
         contents: bytes,
         *,
         is_csv: bool,
+        is_pdf: bool = False,
         accounts: list[Account],
         categories: list[Category],
         allow_rules: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Настроить импорт CSV" if is_csv else "Настроить импорт OFX")
+        file_format = "CSV" if is_csv else "PDF" if is_pdf else "OFX"
+        self.setWindowTitle("Импорт выписки " + file_format)
         self.resize(720, 610)
         self.options: ImportOptions | None = None
         self._contents, self._is_csv = contents, is_csv
@@ -89,6 +93,7 @@ class ImportOptionsDialog(QDialog):
             )
         )
         tabs = QTabWidget()
+        self._tabs = tabs
         general = QWidget()
         form = QFormLayout(general)
         self.account = QComboBox()
@@ -96,30 +101,49 @@ class ImportOptionsDialog(QDialog):
         for account in accounts:
             if account.currency == "RUB":
                 self.account.addItem(account.name, account.id)
+        if self.account.count() == 2:
+            self.account.setCurrentIndex(1)
         form.addRow("Счёт выписки", self.account)
+        self._fallback_categories: dict[CategoryKind, str] = {}
         self.expense_category, self.income_category = QComboBox(), QComboBox()
         for combo, kind in (
             (self.expense_category, CategoryKind.EXPENSE),
             (self.income_category, CategoryKind.INCOME),
         ):
-            combo.addItem("Выбирать отдельно для каждой строки", None)
+            fallback_name = "Другие расходы" if kind == CategoryKind.EXPENSE else "Другие доходы"
+            fallback = next(
+                (
+                    category
+                    for category in categories
+                    if category.kind == kind
+                    and category.parent_id is None
+                    and category.name == fallback_name
+                ),
+                None,
+            )
+            if fallback is not None:
+                self._fallback_categories[kind] = fallback.id
+            combo.addItem("Автоматически", None)
             for category in categories:
                 if category.kind == kind:
                     combo.addItem(category_title(category, categories), category.id)
-        form.addRow("Категория расходов", self.expense_category)
-        form.addRow("Категория доходов", self.income_category)
+            combo.addItem("Оставить для ручного выбора", None)
+        category_options = QWidget()
+        category_form = QFormLayout(category_options)
+        category_form.setContentsMargins(0, 0, 0, 0)
+        category_form.addRow("Категория расходов", self.expense_category)
+        category_form.addRow("Категория доходов", self.income_category)
         self.use_rules = QCheckBox("Предлагать категории по правилам")
-        self.use_rules.setEnabled(allow_rules)
+        self.use_rules.setVisible(allow_rules)
         self.use_rules.setChecked(allow_rules)
-        form.addRow(self.use_rules)
-        form.addRow(
-            plain(
-                "Общие категории только заполняют предпросмотр. Переводы, возвраты, части и теги "
-                "можно уточнить в каждой строке. Начальные остатки импорт не создаёт. "
-                "Выбранная общая категория имеет приоритет над правилами."
-            )
-        )
-        tabs.addTab(general, "Книга и категории")
+        category_form.addRow(self.use_rules)
+        category_form.addRow(plain("Crown предложит категории. Перед записью их можно изменить."))
+        category_options.hide()
+        category_toggle = QCheckBox("Настроить категории")
+        category_toggle.toggled.connect(category_options.setVisible)
+        form.addRow(category_toggle)
+        form.addRow(category_options)
+        tabs.addTab(general, "Источник")
         self.delimiter, self.encoding = QComboBox(), QComboBox()
         for title, value in (("Точка с запятой ;", ";"), ("Запятая ,", ","), ("Табуляция", "\t")):
             self.delimiter.addItem(title, value)
@@ -132,7 +156,9 @@ class ImportOptionsDialog(QDialog):
         self.decimal.addItem("Точка: -123.45", ".")
         self.columns = [QComboBox() for _ in range(5)]
         self.column_status = plain("")
+        self.format_status = plain("")
         if is_csv:
+            form.addRow(self.format_status)
             csv_page = QWidget()
             csv_form = QFormLayout(csv_page)
             for title, widget in (
@@ -150,9 +176,9 @@ class ImportOptionsDialog(QDialog):
                 csv_form.addRow(title, combo)
             csv_form.addRow(self.column_status)
             tabs.addTab(csv_page, "Столбцы CSV")
-            self.delimiter.currentIndexChanged.connect(self._refresh_columns)
-            self.encoding.currentIndexChanged.connect(self._refresh_columns)
-            self._refresh_columns()
+            self._refresh_columns(automatic=True)
+            self.delimiter.currentIndexChanged.connect(lambda: self._refresh_columns())
+            self.encoding.currentIndexChanged.connect(lambda: self._refresh_columns())
         layout.addWidget(tabs, 1)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -163,36 +189,45 @@ class ImportOptionsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def _refresh_columns(self) -> None:
+    def _refresh_columns(self, *, automatic: bool = False) -> None:
         try:
-            names = Importing.columns(
-                self._contents, self.delimiter.currentData(), self.encoding.currentData()
+            proposal = Importing.propose_csv(
+                self._contents,
+                delimiter=None if automatic else self.delimiter.currentData(),
+                encoding=None if automatic else self.encoding.currentData(),
             )
         except FinanceError as error:
-            names = ()
+            names: tuple[str, ...] = ()
+            suggestions: tuple[str | None, ...] = (None,) * len(self.columns)
             self.column_status.setText(str(error))
+            self.format_status.setText("Проверьте параметры на вкладке «Столбцы CSV».")
         else:
+            names, suggestions = proposal.columns, proposal.selections
+            if automatic:
+                for combo, value in (
+                    (self.delimiter, proposal.delimiter),
+                    (self.encoding, proposal.encoding),
+                    (self.date_format, proposal.date_format),
+                    (self.decimal, proposal.decimal_separator),
+                ):
+                    combo.setCurrentIndex(combo.findData(value))
             self.column_status.setText(
-                "Нужен заголовок и один столбец суммы со знаком: расход отрицательный."
+                "Проверьте выбранные поля. В столбце суммы расход должен быть отрицательным."
             )
-        suggestions = (
-            ("дата", "date"),
-            ("сумма", "amount"),
-            ("описание", "примечание", "description", "memo"),
-            ("id", "fitid"),
-            ("валюта", "currency"),
-        )
+            day, amount = suggestions[:2]
+            self.format_status.setText(
+                f"Предложены поля CSV: {day} и {amount}. "
+                "Их можно изменить во вкладке «Столбцы CSV»."
+                if day and amount
+                else "Уточните столбцы даты и суммы на вкладке «Столбцы CSV»."
+            )
         for index, combo in enumerate(self.columns):
             previous = combo.currentData()
             combo.clear()
             combo.addItem("Выберите столбец" if index < 2 else "Не использовать", None)
             for name in names:
                 combo.addItem(name, name)
-            selected = (
-                previous
-                if previous in names
-                else next((n for n in names if n.casefold().strip() in suggestions[index]), None)
-            )
+            selected = previous if previous in names else suggestions[index]
             combo.setCurrentIndex(max(0, combo.findData(selected)))
 
     def _validate(self) -> None:
@@ -200,6 +235,9 @@ class ImportOptionsDialog(QDialog):
             account = self.account.currentData()
             if account is None:
                 raise ValidationError("Выберите счёт выписки.")
+            if self._is_csv and any(combo.currentData() is None for combo in self.columns[:2]):
+                self._tabs.setCurrentIndex(1)
+                raise ValidationError("Укажите столбцы даты и суммы.")
             mapping = (
                 CsvMapping(
                     self.columns[0].currentData(),
@@ -221,6 +259,12 @@ class ImportOptionsDialog(QDialog):
                 self.income_category.currentData(),
                 mapping,
                 self.use_rules.isChecked(),
+                self._fallback_categories.get(CategoryKind.EXPENSE)
+                if self.expense_category.currentIndex() == 0
+                else None,
+                self._fallback_categories.get(CategoryKind.INCOME)
+                if self.income_category.currentIndex() == 0
+                else None,
             )
             self.accept()
         except FinanceError as error:
@@ -264,7 +308,16 @@ class ImportPreviewDialog(QDialog):
                 if kind == OperationKind.INCOME
                 else options.expense_category_id
             )
-            suggestion = decisions.get(line.row.position) if options.use_rules else None
+            position = line.row.position
+            note = line.row.note.casefold().replace("ё", "е")
+            if line.row.transfer_hint or note.startswith(
+                ("внутренний перевод", "перевод между своими счетами", "перевод между счетами")
+            ):
+                self._classification_hints[position] = (
+                    "Возможный перевод. Уточните второй счёт или свяжите с операцией."
+                )
+                continue
+            suggestion = decisions.get(position) if options.use_rules else None
             if suggestion is not None and category is None:
                 explanation = "; ".join(
                     rule_names.get(identifier, "Недоступное правило")
@@ -279,8 +332,18 @@ class ImportPreviewDialog(QDialog):
                     self._classification_hints[line.row.position] = (
                         "Конфликт правил: " + explanation + ". Выберите категорию вручную."
                     )
+            if category is None and (
+                suggestion is None or suggestion.status != ClassificationStatus.CONFLICT
+            ):
+                category = (
+                    options.fallback_income_id
+                    if kind == OperationKind.INCOME
+                    else options.fallback_expense_id
+                )
+                if category is not None:
+                    self._classification_hints[position] = "Предложена общая категория."
             if category is not None:
-                self._drafts[line.row.position] = OperationDraft(
+                self._drafts[position] = OperationDraft(
                     kind,
                     line.row.occurred_on,
                     options.account_id,
@@ -293,9 +356,8 @@ class ImportPreviewDialog(QDialog):
         layout.addWidget(plain("Счёт выписки: " + account_name))
         layout.addWidget(
             plain(
-                "Отметьте строки для записи. Для возможного повтора флажок означает создание "
-                "отдельной операции; связь с существующей не создаёт нового движения. "
-                "Ошибки и известные повторы исключены. Книга изменится только после подтверждения."
+                "Проверьте предложенные строки. Shift выделяет диапазон, Ctrl+A — всю таблицу. "
+                "Изменения попадут в книгу после подтверждения."
             )
         )
         for warning in preview.document.warnings:
@@ -325,7 +387,7 @@ class ImportPreviewDialog(QDialog):
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         for column, width in ((4, 170), (5, 220), (6, 300)):
             self.table.horizontalHeader().setSectionResizeMode(
@@ -333,9 +395,11 @@ class ImportPreviewDialog(QDialog):
             )
             self.table.setColumnWidth(column, width)
         self._table_rows: dict[int, int] = {}
+        self._positions_by_row: dict[int, int] = {}
         for index, record in enumerate(records):
             if isinstance(record, ImportPreviewLine):
                 self._table_rows[record.row.position] = index
+                self._positions_by_row[index] = record.row.position
                 check = QTableWidgetItem()
                 enabled = record.status in (ImportStatus.NEW, ImportStatus.POSSIBLE)
                 check.setFlags(
@@ -363,7 +427,16 @@ class ImportPreviewDialog(QDialog):
         self.link_button.clicked.connect(self.link_selected)
         actions.addWidget(self.edit_button)
         actions.addWidget(self.link_button)
+        self.include_button = QPushButton("Включить выбранные")
+        self.exclude_button = QPushButton("Исключить выбранные")
+        self.include_button.setToolTip(
+            "Включает готовые новые строки. Повторы проверяются отдельно."
+        )
+        self.include_button.clicked.connect(lambda: self._set_selection_included(True))
+        self.exclude_button.clicked.connect(lambda: self._set_selection_included(False))
         actions.addStretch()
+        actions.addWidget(self.include_button)
+        actions.addWidget(self.exclude_button)
         layout.addLayout(actions)
         self.summary = plain("")
         layout.addWidget(self.summary)
@@ -414,18 +487,43 @@ class ImportPreviewDialog(QDialog):
             self.table.setItem(index, column, item)
         self.table.blockSignals(False)
 
+    def _selected_positions(self) -> list[int]:
+        return [
+            self._positions_by_row[index.row()]
+            for index in self.table.selectionModel().selectedRows()
+            if index.row() in self._positions_by_row
+        ]
+
     def _selected(self) -> ImportPreviewLine | None:
-        index = self.table.currentRow()
-        return next(
-            (line for pos, line in self._lines.items() if self._table_rows[pos] == index), None
-        )
+        selected = self.table.selectionModel().selectedRows()
+        if len(selected) != 1:
+            return None
+        position = self._positions_by_row.get(selected[0].row())
+        return self._lines[position] if position is not None else None
+
+    def _checkbox(self, position: int) -> QTableWidgetItem:
+        item = self.table.item(self._table_rows[position], 0)
+        assert item is not None
+        return item
+
+    def _can_include(self, position: int) -> bool:
+        return position in self._drafts and self._lines[position].status == ImportStatus.NEW
+
+    def _set_selection_included(self, included: bool) -> None:
+        state = Qt.CheckState.Checked if included else Qt.CheckState.Unchecked
+        with QSignalBlocker(self.table):
+            for position in self._selected_positions():
+                item = self._checkbox(position)
+                if included and not self._can_include(position):
+                    continue
+                if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                    item.setCheckState(state)
+        self._update_actions()
 
     def _chosen(self) -> tuple[ImportSelection, ...]:
         values = []
-        for position, index in self._table_rows.items():
-            item = self.table.item(index, 0)
-            assert item is not None
-            if item.checkState() != Qt.CheckState.Checked:
+        for position in self._table_rows:
+            if self._checkbox(position).checkState() != Qt.CheckState.Checked:
                 continue
             line = self._lines[position]
             if line.status not in (ImportStatus.NEW, ImportStatus.POSSIBLE):
@@ -459,6 +557,16 @@ class ImportPreviewDialog(QDialog):
         editable = selected is not None and selected.status in (
             ImportStatus.NEW,
             ImportStatus.POSSIBLE,
+        )
+        positions = self._selected_positions()
+        self.include_button.setEnabled(
+            any(
+                self._can_include(pos) and self._checkbox(pos).checkState() != Qt.CheckState.Checked
+                for pos in positions
+            )
+        )
+        self.exclude_button.setEnabled(
+            any(self._checkbox(pos).checkState() == Qt.CheckState.Checked for pos in positions)
         )
         self.edit_button.setEnabled(editable)
         self.link_button.setEnabled(bool(editable and selected is not None and selected.candidates))

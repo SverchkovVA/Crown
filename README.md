@@ -4,7 +4,7 @@ Crown хранит финансовые книги на устройствах. 
 копии защищаются отдельным паролем, а обмен между устройствами запускается
 вручную по локальной сети.
 
-**[Скачать Crown для Windows и Android](https://github.com/SverchkovVA/Crown/archive/refs/heads/downloads.zip)** · [Скачать только Android APK](https://github.com/SverchkovVA/Crown/raw/refs/heads/downloads/Crown-Android.apk)
+**[Скачать Crown для Windows и Android](https://github.com/SverchkovVA/Crown/archive/refs/heads/main.zip)** · [Скачать только Android APK](https://github.com/SverchkovVA/Crown/raw/refs/heads/main/Crown-Android.apk)
 
 В корне архива лежит Crown-Android.apk, а в папке Windows — готовая программа для запуска.
 
@@ -12,8 +12,8 @@ Crown хранит финансовые книги на устройствах. 
 
 | Платформа | Версия |
 | --- | --- |
-| Windows 11 x64 | `0.2.0.dev148` |
-| Android с локальным обменом | `0.1.0-dev47-lan` |
+| Windows 11 x64 | `0.2.0.dev149` |
+| Android с локальным обменом | `0.1.0-dev48-lan` |
 
 Для проверки создайте отдельную учебную книгу. На Windows распакуйте весь
 каталог и запустите `PersonalFinance.exe` рядом с папкой `_internal`.
