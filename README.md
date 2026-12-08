@@ -3,16 +3,16 @@
 <p align="center">Ведите счета и операции, следите за остатками. Ваши финансовые книги хранятся на ваших устройствах в зашифрованном виде.</p>
 
 <p align="center">
-  <strong><a href="https://github.com/SverchkovVA/Crown/archive/refs/heads/main.zip">Скачать для Windows</a></strong>
+  <strong><a href="https://github.com/SverchkovVA/Crown/archive/refs/heads/main.zip">Скачать&nbsp;для&nbsp;Windows</a></strong>
   ·
-  <strong><a href="https://github.com/SverchkovVA/Crown/raw/refs/heads/main/Crown-Android.apk">Скачать APK для Android</a></strong>
+  <strong><a href="https://github.com/SverchkovVA/Crown/raw/refs/heads/main/Crown-Android.apk">Скачать&nbsp;APK</a></strong>
 </p>
 <p align="center">Windows 11 x64 · Android 8.0 и новее</p>
 
 <p align="center">
-  <a href="#возможности">Возможности</a> ·
+  <a href="#возможности">Обзор</a> ·
   <a href="#установка">Установка</a> ·
-  <a href="#первый-запуск">Первый запуск</a> ·
+  <a href="#первый-запуск">Старт</a> ·
   <a href="#поддержка">Поддержка</a>
 </p>
 
