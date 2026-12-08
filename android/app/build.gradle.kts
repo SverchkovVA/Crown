@@ -47,8 +47,8 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 30
-        versionName = if (ocrInput != null) "0.1.0-dev30-ocr" else "0.1.0-dev30"
+        versionCode = 31
+        versionName = if (ocrInput != null) "0.1.0-dev31-ocr" else "0.1.0-dev31"
         if (ocrInput != null) ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
@@ -58,8 +58,8 @@ android {
             dimension = "network"
             applicationIdSuffix = ".lan"
             versionNameSuffix = "-lan"
-            versionCode = 47
-            versionName = if (ocrInput == null) "0.1.0-dev47" else "0.1.0-dev47-ocr"
+            versionCode = 48
+            versionName = if (ocrInput == null) "0.1.0-dev48" else "0.1.0-dev48-ocr"
         }
     } else {
         sourceSets["main"].java.srcDir("src/noLan/java")

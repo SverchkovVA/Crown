@@ -1,5 +1,6 @@
 package ru.crown.finance.ui
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,12 +22,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
@@ -73,10 +77,24 @@ internal fun AccessScreen(
         RestoreForm(state, cancelRestore, restore)
         return
     }
+    val context = LocalContext.current
+    val onboarding = remember(context) {
+        context.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
+    }
+    var guideVisible by rememberSaveable {
+        mutableStateOf(!onboarding.getBoolean("first_steps_seen", false))
+    }
+    LaunchedEffect(onboarding) {
+        if (guideVisible) onboarding.edit().putBoolean("first_steps_seen", true).apply()
+    }
+    val guide: @Composable () -> Unit = {
+        AccessGuide(guideVisible) { guideVisible = !guideVisible }
+    }
     val number = state.selected
     if (number == null && !state.creationForm) {
         WorkspaceSurface {
             WorkspaceTitle("Ваши книги")
+            guide()
             state.error?.let { FormError(it) }
             state.message?.let { StatusText(it) }
             state.numbers.forEach { book ->
@@ -94,7 +112,37 @@ internal fun AccessScreen(
         return
     }
     key(number) {
-        BookAccessForm(state, number, create, open, demo, chooseBackup, pairComputer) { chooseBook(null) }
+        BookAccessForm(state, number, create, open, demo, chooseBackup, pairComputer, guide) {
+            chooseBook(null)
+        }
+    }
+}
+
+@Composable
+private fun AccessGuide(expanded: Boolean, toggle: () -> Unit) {
+    if (expanded) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    "Первые шаги",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text("1. Создайте книгу или откройте учебную, чтобы попробовать без своих данных.")
+                Text("2. Добавьте счёт в разделе «Счета».")
+                Text("3. Запишите доход или расход в разделе «Операции».")
+                TextButton(toggle) { Text("Готово") }
+            }
+        }
+    } else {
+        TextButton(toggle) { Text("Первые шаги") }
     }
 }
 
@@ -107,6 +155,7 @@ private fun BookAccessForm(
     demo: () -> Unit,
     chooseBackup: () -> Unit,
     pairComputer: (() -> Unit)?,
+    guide: @Composable () -> Unit,
     listBooks: () -> Unit,
 ) {
     var title by remember { mutableStateOf("") }
@@ -169,6 +218,7 @@ private fun BookAccessForm(
             }
         }
         if (state.numbers.isEmpty()) {
+            guide()
             pairComputer?.let { action ->
                 TextButton(action, enabled = !state.busy) { Text("Подключить компьютер") }
             }
