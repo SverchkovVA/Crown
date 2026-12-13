@@ -10,12 +10,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +33,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
@@ -50,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -57,9 +62,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import ru.crown.finance.DemoState
 import ru.crown.finance.R
 import ru.crown.finance.ledger.JournalQuery
@@ -109,6 +116,14 @@ private enum class Section(val title: String, val icon: Int) {
     Protection("Настройки", R.drawable.ic_protection),
 }
 
+private val Section.navigationTab: Section
+    get() = when (this) {
+        Section.Planning, Section.Calendars, Section.Investments, Section.Deposits -> Section.Reports
+        Section.History, Section.Periods -> Section.Protection
+        Section.Reconciliations -> Section.Accounts
+        else -> this
+    }
+
 private enum class EditorSection { ManageAccounts, Account, Operation, Refund, Backup, Categories, Export, Reconciliation, Banks, Organization, OperationTags, Rules, Password }
 
 @Composable
@@ -145,12 +160,8 @@ internal fun FinanceScreen(
     LaunchedEffect(journalQuery.accountId, snapshot?.month) { operationsScroll.scrollToItem(0) }
 
     BackHandler(detailsId == null && editor == null) {
-        if (section == Section.Deposits || section == Section.Planning || section == Section.Calendars || section == Section.Investments) {
-            tab = Section.Reports.name
-        } else if (section == Section.History || section == Section.Periods) {
-            tab = Section.Protection.name
-        } else if (section == Section.Reconciliations) {
-            tab = Section.Accounts.name
+        if (section != section.navigationTab) {
+            tab = section.navigationTab.name
         } else if (section != Section.Operations || journalQuery.accountId != null) {
             tab = Section.Operations.name
             journalQuery = journalQuery.copy(accountId = null)
@@ -194,26 +205,44 @@ internal fun FinanceScreen(
                             }
                         }
                         BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val compactNavigation = maxWidth < 400.dp && LocalDensity.current.fontScale > 1.2f
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                            for (destination in Section.entries) {
-                                if (destination in listOf(Section.History, Section.Periods, Section.Reconciliations, Section.Deposits, Section.Planning, Section.Calendars, Section.Investments)) continue
-                                if (commands == null && destination in listOf(Section.Bonuses, Section.Reports, Section.Protection)) continue
-                                NavigationBarItem(
-                                    modifier = Modifier.semantics { contentDescription = destination.title },
-                                    selected = section == destination || (section == Section.Investments && destination == Section.Reports),
-                                    onClick = {
-                                        tab = destination.name
-                                    },
-                                    icon = { Icon(painterResource(destination.icon), contentDescription = null) },
-                                    label = if (compactNavigation) null else ({ Text(destination.title) }),
-                                    colors = NavigationBarItemDefaults.colors(
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    ),
-                                )
+                            val destinations = Section.entries.filter {
+                                it == it.navigationTab && (commands != null || it == Section.Operations || it == Section.Accounts)
                             }
-                        }
+                            val measurer = rememberTextMeasurer()
+                            val available = with(LocalDensity.current) {
+                                (maxWidth / destinations.size - 6.dp).roundToPx()
+                            }
+                            val labelStyle = listOf(
+                                MaterialTheme.typography.labelMedium,
+                                MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
+                            ).firstOrNull { style ->
+                                destinations.all { measurer.measure(it.title, style).size.width <= available }
+                            }
+                            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                                for (destination in destinations) {
+                                    NavigationBarItem(
+                                        modifier = Modifier.semantics { contentDescription = destination.title },
+                                        selected = section.navigationTab == destination,
+                                        onClick = {
+                                            tab = destination.name
+                                        },
+                                        icon = { Icon(painterResource(destination.icon), contentDescription = null) },
+                                        label = if (labelStyle == null) null else ({
+                                            // Ширина текста уже проверена с учётом шрифта и зазора между вкладками.
+                                            Text(
+                                                destination.title,
+                                                modifier = Modifier.wrapContentWidth(unbounded = true),
+                                                style = labelStyle,
+                                                maxLines = 1,
+                                            )
+                                        }),
+                                        colors = NavigationBarItemDefaults.colors(
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        ),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -344,13 +373,14 @@ internal fun FinanceScreen(
 private fun BookBar(name: String, leave: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.background) {
         Row(
-            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Icon(painterResource(R.drawable.ic_crown), null, Modifier.size(28.dp), tint = Color.Unspecified)
             Text(
                 "Crown",
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -390,22 +420,43 @@ private fun OperationsPage(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
     ) {
         item("header") {
-            PageTitle("Операции", monthLabel(snapshot.month))
+            MonthHeader("Операции", snapshot.month, commands)
             if (commands != null) {
-                MonthActions(commands)
-                if (snapshot.currency == MoneyCurrency.RUB && snapshot.balances.isNotEmpty()) {
-                    TextButton(commands.chooseStatement, enabled = !commands.busy) { Text("Импорт выписки") }
-                }
-                commands.chooseImage?.let { openImage ->
-                    TextButton({ imageOptions = !imageOptions }, enabled = !commands.busy) { Text("Распознать снимок") }
-                    if (imageOptions) for (mode in ImageMode.entries) {
-                        OutlinedButton({ openImage(mode) }, Modifier.fillMaxWidth(), enabled = !commands.busy) { Text(mode.title) }
-                    }
-                }
                 commands.error?.let { FormError(it) }
                 if (snapshot.month in closedMonths(snapshot.periods)) Text("Месяц закрыт")
             }
-            JournalFilters(query, snapshot, expanded, { expanded = !expanded }, changeQuery, commands, filter?.account?.id)
+            BalancePanel(
+                "Остаток на ${snapshot.month.atEndOfMonth().format(DayFormat)}",
+                filter?.minor ?: snapshot.totalMinor,
+                snapshot.takeIf { filter == null }, currency = snapshot.currency,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                FilterChip(
+                    selected = expanded || query.count > 0,
+                    onClick = { expanded = !expanded },
+                    label = { Text(if (query.count == 0) "Поиск и фильтры" else "Поиск и фильтры (${query.count})") },
+                    trailingIcon = {
+                        Icon(painterResource(R.drawable.ic_chevron), null, Modifier.size(18.dp).rotate(if (expanded) -90f else 90f))
+                    },
+                )
+                if (commands != null) {
+                    if (snapshot.currency == MoneyCurrency.RUB && snapshot.balances.isNotEmpty()) {
+                        TextButton(commands.chooseStatement, enabled = !commands.busy) { Text("Импорт выписки") }
+                    }
+                    if (commands.chooseImage != null) {
+                        TextButton({ imageOptions = !imageOptions }, enabled = !commands.busy) { Text("Распознать снимок") }
+                    }
+                }
+            }
+            if (imageOptions) commands?.chooseImage?.let { openImage ->
+                for (mode in ImageMode.entries) {
+                    OutlinedButton({ openImage(mode) }, Modifier.fillMaxWidth(), enabled = !commands.busy) { Text(mode.title) }
+                }
+            }
+            JournalFilters(query, snapshot, expanded, changeQuery, commands, filter?.account?.id)
             if (query.count > 0) Text("Найдено операций: ${rows.size} из ${accountRows.size}")
             if (filter != null) {
                 FilterChip(
@@ -418,12 +469,6 @@ private fun OperationsPage(
                     modifier = Modifier.heightIn(min = 48.dp),
                 )
             }
-            Spacer(Modifier.height(16.dp))
-            BalancePanel(
-                "Остаток на ${snapshot.month.atEndOfMonth().format(DayFormat)}",
-                filter?.minor ?: snapshot.totalMinor,
-                snapshot.takeIf { filter == null }, currency = snapshot.currency,
-            )
         }
         for ((date, dayRows) in rows.groupBy(Operation::date)) {
             item("date-$date") { DayHeading(date) }
@@ -497,16 +542,25 @@ private fun AccountsPage(
 }
 
 @Composable
+private fun MonthHeader(title: String, month: YearMonth, commands: BookCommands?) {
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) { PageTitle(title, monthLabel(month)) }
+        if (commands != null) MonthActions(commands)
+    }
+}
+
+@Composable
 internal fun MonthActions(commands: BookCommands) {
     Row {
-        TextButton(
-            onClick = { commands.changeMonth(-1) }, enabled = !commands.busy,
-            modifier = Modifier.semantics { contentDescription = "Предыдущий месяц" },
-        ) { Text("←") }
-        TextButton(
-            onClick = { commands.changeMonth(1) }, enabled = !commands.busy,
-            modifier = Modifier.semantics { contentDescription = "Следующий месяц" },
-        ) { Text("→") }
+        IconButton(onClick = { commands.changeMonth(-1) }, enabled = !commands.busy) {
+            Icon(painterResource(R.drawable.ic_chevron), "Предыдущий месяц", Modifier.rotate(180f))
+        }
+        IconButton(onClick = { commands.changeMonth(1) }, enabled = !commands.busy) {
+            Icon(painterResource(R.drawable.ic_chevron), "Следующий месяц")
+        }
     }
 }
 
@@ -514,7 +568,7 @@ internal fun MonthActions(commands: BookCommands) {
 private fun PageTitle(title: String, subtitle: String) {
     Text(
         title, Modifier.semantics { heading() },
-        style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold,
+        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold,
     )
     Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 }
@@ -526,15 +580,15 @@ private fun BalancePanel(
     snapshot: LedgerSnapshot? = null,
     currency: MoneyCurrency = snapshot?.currency ?: MoneyCurrency.RUB,
 ) {
-    Surface(color = MoneyPanel, contentColor = Color.White, shape = RoundedCornerShape(20.dp)) {
-        Column(Modifier.fillMaxWidth().padding(18.dp)) {
+    Surface(color = MoneyPanel, contentColor = Color.White, shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
             Text(label, color = MoneyPanelLabel, style = MaterialTheme.typography.labelLarge)
             Text(
                 money(total, currency = currency), style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 3.dp),
             )
             if (snapshot != null) {
-                HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Color(0xFF558371))
+                HorizontalDivider(Modifier.padding(vertical = 9.dp), color = Color(0xFF558371))
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     if (maxWidth < 255.dp || LocalDensity.current.fontScale >= 1.35f) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -565,7 +619,7 @@ private fun PanelMetric(label: String, minor: BigInteger, currency: MoneyCurrenc
 private fun DayHeading(date: LocalDate) {
     Text(
         date.format(DayFormat),
-        Modifier.padding(top = 20.dp, bottom = 6.dp).semantics { heading() },
+        Modifier.padding(top = 12.dp, bottom = 6.dp).semantics { heading() },
         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge,
     )
 }
@@ -587,22 +641,34 @@ private fun OperationItem(
         onClick = { open(operation) }, shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
     ) {
-        BoxWithConstraints(Modifier.heightIn(min = 62.dp).padding(horizontal = 12.dp, vertical = 9.dp)) {
-            val stacked = maxWidth < 270.dp || LocalDensity.current.fontScale >= 1.35f
-            val amount = money(movement, signed = accountId != null || operation.kind != OperationKind.Transfer, currency = snapshot.currency)
-            if (stacked) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OperationCaption(operation, snapshot)
-                    Text(amount, color = tint, style = MaterialTheme.typography.titleSmall)
-                }
-            } else {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OperationCaption(operation, snapshot, Modifier.weight(1f))
-                    Text(amount, color = tint, style = MaterialTheme.typography.titleSmall)
-                }
+        Box(Modifier.heightIn(min = 62.dp).padding(horizontal = 12.dp)) {
+            val amount = money(
+                movement, signed = accountId != null || operation.kind != OperationKind.Transfer,
+                currency = snapshot.currency,
+            )
+            AmountRow(amount, tint) { modifier -> OperationCaption(operation, snapshot, modifier) }
+        }
+    }
+}
+
+@Composable
+private fun AmountRow(amount: String, tint: Color, caption: @Composable (Modifier) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+        val value: @Composable () -> Unit = {
+            Text(amount, color = tint, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        }
+        if (maxWidth / LocalDensity.current.fontScale < 265.dp || amount.length > 16) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                caption(Modifier)
+                value()
+            }
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                caption(Modifier.weight(1f))
+                value()
             }
         }
     }
@@ -721,24 +787,37 @@ private fun OperationDetails(
 }
 
 @Composable
+private fun ReportLink(title: String, open: () -> Unit) {
+    Surface(onClick = open, color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            Icon(painterResource(R.drawable.ic_chevron), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+@Composable
 private fun ReportsPage(snapshot: LedgerSnapshot, commands: BookCommands?, openDeposits: () -> Unit, openPlanning: () -> Unit, openCalendars: () -> Unit, openInvestments: () -> Unit, export: () -> Unit) {
     val totals = remember(snapshot) { categoryTotals(snapshot) }
     LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), modifier = Modifier.fillMaxSize()) {
         item {
-            PageTitle("Отчёты", monthLabel(snapshot.month))
+            MonthHeader("Отчёты", snapshot.month, commands)
+            BalancePanel("Остаток на конец месяца", snapshot.totalMinor, snapshot)
+            Spacer(Modifier.height(12.dp))
             if (commands != null) {
-                MonthActions(commands)
-                if (commands.saveInvestment != null) OutlinedButton(openInvestments) { Text("Инвестиции") }
+                if (commands.saveInvestment != null) ReportLink("Инвестиции", openInvestments)
                 if (snapshot.currency == MoneyCurrency.RUB) {
-                    OutlinedButton(openDeposits) { Text("Вклады · прогноз процентов") }
-                    OutlinedButton(openPlanning) { Text("Бюджеты и цели") }
-                    OutlinedButton(openCalendars) { Text("Регулярные платежи") }
+                    ReportLink("Вклады · прогноз процентов", openDeposits)
+                    ReportLink("Бюджеты и цели", openPlanning)
+                    ReportLink("Регулярные платежи", openCalendars)
                 } else {
                     Text("Вклады и планы доступны в разделе RUB.")
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            BalancePanel("Остаток на конец месяца", snapshot.totalMinor, snapshot)
             if (commands != null && snapshot.operations.isNotEmpty()) {
                 OutlinedButton(export, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !commands.busy) {
                     Text("Экспорт журнала")
@@ -758,9 +837,9 @@ private fun ReportsPage(snapshot: LedgerSnapshot, commands: BookCommands?, openD
                 )
             }
             items(group) { row ->
-                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                    Text(row.name, style = MaterialTheme.typography.titleSmall)
-                    Text(money(row.minor, currency = snapshot.currency), style = MaterialTheme.typography.bodyLarge)
+                val amount = money(row.minor, currency = snapshot.currency)
+                AmountRow(amount, MaterialTheme.colorScheme.onSurface) { modifier ->
+                    Text(row.name, modifier, style = MaterialTheme.typography.titleSmall)
                 }
                 HorizontalDivider()
             }

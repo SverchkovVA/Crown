@@ -322,6 +322,25 @@ class JournalUiTest {
                 FinanceScreen(DemoState.Ready(searchSnapshot), {}, "Учебная", {}, commands())
             } }
         }
+        rule.onNodeWithContentDescription("Предыдущий месяц").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Следующий месяц").assertIsDisplayed()
+        rule.onNodeWithText("Добавить операцию").assertIsDisplayed()
+        rule.onNodeWithText("Поиск и фильтры").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Настройки").assertIsDisplayed()
+        saveImage("journal-start", editor = false)
+        val settings = rule.onAllNodesWithText("Настройки", useUnmergedTree = true)
+        if (settings.fetchSemanticsNodes().isNotEmpty()) {
+            val result = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            settings.onFirst().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }
+            val layout = result.single()
+            assertTrue(
+                "Видимая часть подписи «Настройки» " + layout.getLineEnd(0, visibleEnd = true) +
+                    ", ширина " + layout.size.width + ", строка " + layout.getLineRight(0) +
+                    ", многоточие " + layout.isLineEllipsized(0),
+                !layout.isLineEllipsized(0) && layout.getLineEnd(0, visibleEnd = true) == "Настройки".length &&
+                    layout.getLineRight(0) <= layout.size.width + 1,
+            )
+        }
         rule.onNodeWithText("Поиск и фильтры").performClick()
         rule.onNode(hasText("Поиск по описанию, счёту или категории") and hasSetTextAction())
             .performTextReplacement("Ничего похожего")
@@ -342,6 +361,8 @@ class JournalUiTest {
         rule.onNodeWithContentDescription("Счета").performClick()
         rule.onNodeWithText("Сверка остатков").assertIsDisplayed()
         rule.onNodeWithContentDescription("Отчёты").performClick()
+        rule.onNodeWithText("Остаток на конец месяца").assertIsDisplayed()
+        saveImage("reports-start", editor = false)
         rule.onNodeWithText("По категориям").performScrollTo().assertIsDisplayed()
         rule.onNodeWithContentDescription("Настройки").performClick()
         rule.onNodeWithText("Защита и копии").performScrollTo().assertIsDisplayed()

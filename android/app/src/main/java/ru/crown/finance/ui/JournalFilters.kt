@@ -16,7 +16,6 @@ internal fun JournalFilters(
     query: JournalQuery,
     snapshot: LedgerSnapshot,
     expanded: Boolean,
-    expand: () -> Unit,
     change: (JournalQuery) -> Unit,
     commands: BookCommands?,
     accountScope: String?,
@@ -24,9 +23,6 @@ internal fun JournalFilters(
     var selectedFilter by remember { mutableStateOf<FilterEvent?>(null) }
     var save by remember { mutableStateOf(false) }
     var update by remember { mutableStateOf(false) }
-    TextButton(expand, Modifier.fillMaxWidth()) {
-        Text(if (query.count == 0) "Поиск и фильтры" else "Поиск и фильтры (${query.count})")
-    }
     if (expanded) {
         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val filters = snapshot.organization.filters.filterNot(FilterEvent::archived)
