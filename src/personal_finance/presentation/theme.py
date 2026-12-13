@@ -4,9 +4,9 @@ import re
 from enum import StrEnum
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QSettings, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPalette
-from PySide6.QtWidgets import QApplication, QComboBox, QToolButton, QWidget
+from PySide6.QtCore import QEvent, QObject, QSettings, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
+from PySide6.QtWidgets import QApplication, QComboBox, QListWidget, QToolButton, QWidget
 
 from personal_finance.presentation.window_chrome import apply_caption_theme
 
@@ -48,7 +48,13 @@ QMainWindow, QDialog, QWidget {
     font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 14px;
 }
 QLabel { background: transparent; }
-QLabel#heading { font-size: 29px; font-weight: 600; }
+QLabel#heading { font-size: 26px; font-weight: 600; }
+QLabel#sectionTitle { font-size: 18px; font-weight: 600; }
+QFrame#guide { background: #e6f3ed; border: 1px solid #b9daca; border-radius: 12px; }
+QWidget#recentSection { background: transparent; }
+QWidget#recentSection QListWidget::item { padding: 8px; margin: 1px 0; }
+QPushButton#reportCommand { text-align: left; padding: 12px 16px; }
+QPushButton#reportCommand:focus { padding: 11px 15px; }
 QLabel#muted { color: #4e626e; }
 QLabel#brand { font-size: 23px; font-weight: 600; color: #12634b; }
 QLabel#number { font-size: 28px; font-weight: 600; color: #12634b; }
@@ -58,7 +64,7 @@ QLabel#lanConnectionStatus { background: #e8f0f4; color: #263f4c; padding: 5px 9
                               border: 1px solid #a9bdc8; border-radius: 6px; font-weight: 600; }
 QLabel#feedbackError { background: #fff0ed; color: #9c291e; padding: 8px;
                       border: 1px solid #b23a2c; border-radius: 4px; }
-QFrame#card { background: white; border: 1px solid #a9bdc8; border-radius: 12px; }
+QFrame#card { background: white; border: 1px solid #d5dfe5; border-radius: 12px; }
 QFrame#sidebar { background: #eaf0ed; border: 0; }
 QPushButton { background: white; color: #172b35; border: 1px solid #728b97;
               border-radius: 7px; padding: 9px 14px; }
@@ -80,8 +86,14 @@ QListWidget::item:selected, QListWidget::item:selected:!active {
     background: #17694f; color: white; border-color: #104c3a;
 }
 QListWidget::item:focus { border: 2px solid #155c9b; padding: 11px; }
-QFrame#sidebar QListWidget::item { padding: 6px 12px; margin: 1px 0; }
-QFrame#sidebar QListWidget::item:focus { padding: 5px 11px; }
+QListWidget#sections::item { padding: 4px 10px; margin: 1px 0; }
+QListWidget#sections::item:selected, QListWidget#sections::item:selected:!active {
+    background: #cce8da; color: #104c3a; border: 1px solid #cce8da;
+    border-left: 4px solid #17694f; padding-left: 7px;
+}
+QListWidget#sections::item:focus, QListWidget#sections::item:selected:focus {
+    border: 2px solid #155c9b; padding: 3px 9px;
+}
 QLineEdit, QComboBox, QPlainTextEdit, QTextEdit, QAbstractSpinBox {
     background: white; color: #172b35; border: 1px solid #728b97;
     border-radius: 5px; padding: 7px; selection-background-color: #17694f;
@@ -130,6 +142,12 @@ QTreeView::item:selected:focus { border: 2px solid #f5c842; }
 QTableCornerButton::section, QHeaderView::section {
     background: #e6eeeb; color: #172b35; border: 0; padding: 10px; font-weight: 600;
 }
+QTableView#register { border: 1px solid #d5dfe5; alternate-background-color: #f4f8f6; }
+QTableView#register::item { padding: 0 6px; }
+QTableView#register::item:hover:!selected { background: #e2f0e9; }
+QTableView#register QHeaderView::section {
+    background: #e6eeeb; color: #263f4c; border: 0; padding: 9px 8px;
+}
 QScrollArea { background: #f5f7f9; border: 0; }
 QScrollArea#operationScroll, QScrollArea#ocrScroll, QWidget#operationBody, QWidget#ocrBody {
     background: #f5f7f9;
@@ -159,6 +177,11 @@ QToolButton { color: #172b35; background: white; border: 1px solid #728b97;
 QToolButton:hover { background: #e2f0e9; border-color: #17694f; }
 QToolButton:disabled { color: #52636d; background: #e4e9ec; border-color: #a7b5bd; }
 QToolButton:focus { border: 2px solid #155c9b; padding: 6px 9px; }
+QToolButton[navigationDirection] { border-color: transparent; background: transparent; }
+QToolButton[navigationDirection]:hover { background: #e2f0e9; }
+QToolButton[navigationDirection]:disabled { background: transparent; color: #52636d; }
+QToolButton[navigationDirection]:focus { border: 2px solid #155c9b; }
+QToolButton:checked { background: #cce8da; color: #104c3a; }
 QFrame#ocrInput { border: 1px solid #a9bdc8; border-radius: 8px; padding: 8px; }
 QFrame#ocrDropZone { background: white; border: 2px dashed #728b97; border-radius: 8px; }
 QFrame#ocrDropZone[dragActive="true"] { background: #e2f0e9; border-color: #17694f; }
@@ -166,6 +189,10 @@ QLabel#dropTitle { font-size: 18px; font-weight: 600; }
 """
 
 DARK_COLORS = {
+    "#e6f3ed": "#20362f",
+    "#b9daca": "#416356",
+    "#cce8da": "#24483b",
+    "#f4f8f6": "#202e35",
     "#f5f7f9": "#151d23",
     "#172b35": "#e5edf2",
     "#4e626e": "#b5c6d0",
@@ -211,6 +238,43 @@ def theme_style(dark: bool) -> str:
 
 
 LIGHT_STYLE = theme_style(False)
+
+
+# Одинаковая сетка 24 × 24 для значков разделов в обеих темах.
+SECTION_PATHS = {
+    "Операции": "M4 6h16M4 12h16M4 18h11",
+    "Бонусы": "M3 9h18v4H3zM5 13v8h14v-8M12 9v12M12 9C-1 9 8-4 12 9C25 9 16-4 12 9",
+    "Отчёты": "M4 4v16h17M9 15v-4M14 15V6M19 15V9",
+    "Счета": "M3 6h16v13H3zM3 6l13-3v3M15 11h6v4h-6z",
+    "Теги и фильтры": "M4 4h8l9 9-8 8-9-9zM8 8h.1",
+    "Категории": "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+    "Периоды": "M4 6h16v14H4zM8 3v5M16 3v5M4 11h16",
+    "Правила категорий": (
+        "M3 6h12M19 6h2M3 12h2M9 12h12M3 18h10M17 18h4M15 4h4v4h-4zM5 10h4v4H5zM13 16h4v4h-4z"
+    ),
+    "Настройки": (
+        "M10 3h4l1 3 3-1 2 3-2 3v2l2 3-2 3-3-1-1 3h-4l-1-3-3 1-2-3 2-3v-2L4 8l2-3 3 1z"
+        "M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"
+    ),
+}
+
+
+def _section_icons(sections: QListWidget, dark: bool) -> None:
+    sections.setIconSize(QSize(19, 19))
+    stroke = "#b8d7ca" if dark else "#345e51"
+    for row in range(sections.count()):
+        item = sections.item(row)
+        path = SECTION_PATHS[item.text()]
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 24 24">'
+            f'<path d="{path}" fill="none" stroke="{stroke}" stroke-width="1.8" '
+            'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        )
+        pixmap = QPixmap()
+        if pixmap.loadFromData(svg.encode(), "SVG"):
+            icon = QIcon(pixmap)
+            icon.addPixmap(pixmap, QIcon.Mode.Selected)
+            item.setIcon(icon)
 
 
 class ThemeManager(QObject):
@@ -268,6 +332,9 @@ class ThemeManager(QObject):
         self.window.setStyleSheet(theme_style(dark))
         self.window.setProperty("darkTheme", dark)
         self._apply_caption()
+        sections = self.window.findChild(QListWidget, "sections")
+        if sections is not None:
+            _section_icons(sections, dark)
         folder = Path(__file__).with_name("icons")
         if dark:
             folder /= "dark"

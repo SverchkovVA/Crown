@@ -14,6 +14,7 @@ from personal_finance.presentation.ledger_dialogs import (
     format_money,
 )
 from personal_finance.presentation.main_window import MainWindow
+from personal_finance.presentation.tables import JOURNAL_HEADERS, JournalTable, replace_table
 
 
 @pytest.fixture
@@ -327,3 +328,60 @@ def test_history_details_show_accounts_fees_parts_and_selected_version(
     dialog.table.setCurrentCell(1, 0)
     assert "Комиссия: 2,50 RUB" in dialog.details.toPlainText()
     assert "Исправление" in dialog.details.toPlainText()
+
+
+def test_journal_guides_first_account_and_reveals_commission(qtbot, session, monkeypatch):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.activate_session(session)
+    window.show()
+    assert window.first_account_button.isVisible() and window.operation_table.isHidden()
+    opened = []
+    monkeypatch.setattr(window, "add_account", lambda *, panel: opened.append(panel))
+    window.first_account_button.click()
+    assert opened == [window._journal_forms]
+    account = session.catalog.add_account("Первый", AccountKind.CASH)
+    other = session.catalog.add_account("Второй", AccountKind.DEBIT)
+    expense = next(c for c in session.catalog.categories() if c.kind == CategoryKind.EXPENSE)
+    session.ledger.add(
+        OperationDraft(OperationKind.EXPENSE, date(2026, 12, 1), account.id, Money(100), expense.id)
+    )
+    window.refresh()
+    assert window.first_account_button.isHidden() and window.add_operation_button.isVisible()
+    table = window.operation_table
+    assert table.isVisible() and table.isColumnHidden(5) and table.isColumnHidden(8)
+    assert window.operation_model.item(0, 4).textAlignment() & Qt.AlignmentFlag.AlignRight
+    session.ledger.add(
+        OperationDraft(
+            OperationKind.TRANSFER,
+            date(2026, 12, 2),
+            account.id,
+            Money(1000),
+            destination_account_id=other.id,
+            fee=Money(25),
+            fee_category_id=expense.id,
+        )
+    )
+    window.refresh()
+    assert not table.isColumnHidden(5)
+    table.selectAll()
+    assert window.journal_count.text() == "Выбрано 2 из 2"
+    assert window.journal_selection_tools.isHidden()
+
+
+def test_wide_journal_shares_width_and_keeps_manual_column_size(qtbot):
+    table = JournalTable()
+    qtbot.addWidget(table)
+    replace_table(table, JOURNAL_HEADERS, [[""] * len(JOURNAL_HEADERS)])
+    table.configure_columns()
+    table.setColumnHidden(5, True)
+    table.setColumnHidden(8, True)
+    table.resize(1500, 330)
+    table.show()
+    qtbot.waitUntil(lambda: table.columnWidth(6) > 200)
+    assert table.horizontalHeader().length() == table.viewport().width()
+    assert table.columnWidth(7) < table.columnWidth(3)
+    table.setColumnWidth(2, 214)
+    table.resize(630, 330)
+    qtbot.waitUntil(lambda: table.columnWidth(2) == 214)
+    assert table.horizontalScrollBar().maximum() > 0

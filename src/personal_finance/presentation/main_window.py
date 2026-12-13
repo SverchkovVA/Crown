@@ -264,7 +264,12 @@ from personal_finance.presentation.recurring_payments import (
 )
 from personal_finance.presentation.savings_goals import SavingsGoalDialog, SavingsGoalOptions
 from personal_finance.presentation.table_keys import table_key
-from personal_finance.presentation.tables import ACCOUNT_HEADERS, JOURNAL_HEADERS, replace_table
+from personal_finance.presentation.tables import (
+    ACCOUNT_HEADERS,
+    JOURNAL_HEADERS,
+    JournalTable,
+    replace_table,
+)
 from personal_finance.presentation.theme import LIGHT_STYLE, ThemeManager
 
 STYLE = LIGHT_STYLE
@@ -1795,82 +1800,81 @@ class MainWindow(QMainWindow):
 
     def _first_steps(self, close: Callable[[], None]) -> QFrame:
         guide = QFrame()
-        guide.setFrameShape(QFrame.Shape.StyledPanel)
+        guide.setObjectName("guide")
         layout = QVBoxLayout(guide)
-        layout.addWidget(label("Первые шаги", "heading"))
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(8)
+        row = QHBoxLayout()
+        row.addWidget(label("Первые шаги", "sectionTitle"), 1)
+        row.addWidget(button("Готово", close))
+        layout.addLayout(row)
         for step in (
-            "1. Создайте книгу и сохраните выданный код восстановления.",
-            "2. Добавьте счёт и укажите сумму, которая уже на нём есть.",
-            "3. Запишите первую операцию или откройте «Импорт выписки» в меню «Ещё».",
+            "1. Создайте книгу и сохраните код восстановления.",
+            "2. Добавьте счёт. Запишите начальный остаток как первую операцию.",
+            "3. Внесите операцию или выберите «Импорт и экспорт» → «Импорт выписки».",
         ):
             layout.addWidget(label(step))
-        layout.addWidget(button("Готово", close), alignment=Qt.AlignmentFlag.AlignLeft)
         return guide
 
     def _finish_intro(self) -> None:
         self._onboarding_settings.setValue("first_steps_seen", True)
         self.welcome_guide.hide()
+        self.guide_button.show()
+        self.guide_button.setFocus()
+
+    def _show_intro(self) -> None:
+        self.guide_button.hide()
+        self.welcome_guide.show()
+        self.intro_done.setFocus()
 
     def _welcome(self) -> QWidget:
         page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(100, 60, 100, 60)
+        frame = QHBoxLayout(page)
+        frame.setContentsMargins(32, 24, 32, 24)
+        body = QWidget()
+        body.setMaximumWidth(900)
+        frame.addWidget(body)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(16)
         layout.addStretch()
-        layout.addWidget(label("ЛИЧНЫЕ ФИНАНСЫ", "brand"))
-        layout.addSpacing(20)
-        layout.addWidget(label("Ваши данные — на вашем компьютере", "heading"))
-        layout.addWidget(
-            label(
-                "Создайте финансовую книгу или откройте существующую. "
-                "Для работы с книгой интернет не нужен.",
-                "muted",
-            )
-        )
-        layout.addSpacing(28)
+        heading = QHBoxLayout()
+        heading.addWidget(label("Crown", "brand"))
+        heading.addStretch()
+        self.guide_button = button("Первые шаги", self._show_intro)
+        heading.addWidget(self.guide_button)
+        layout.addLayout(heading)
+
+        books = QFrame()
+        books.setObjectName("card")
+        stack = QVBoxLayout(books)
+        stack.setContentsMargins(24, 20, 24, 20)
+        stack.setSpacing(12)
+        stack.addWidget(label("Ваши книги", "heading"))
+        stack.addWidget(label("Книги зашифрованы и хранятся на этом компьютере.", "muted"))
         row = QHBoxLayout()
-        row.addWidget(
-            button(
-                "Создать книгу", lambda: self.create_book(panel=self._welcome_forms), primary=True
-            )
+        create_button = button(
+            "Создать книгу", lambda: self.create_book(panel=self._welcome_forms), primary=True
         )
+        row.addWidget(create_button)
         row.addWidget(button("Открыть книгу", lambda: self.open_book(panel=self._welcome_forms)))
         row.addStretch()
-        layout.addLayout(row)
-        self.welcome_guide = self._first_steps(self._finish_intro)
-        self.welcome_guide.setVisible(
-            not self._onboarding_settings.value("first_steps_seen", False, type=bool)
-        )
-        layout.addWidget(self.welcome_guide)
-        layout.addWidget(
-            button("Первые шаги", self.welcome_guide.show),
-            alignment=Qt.AlignmentFlag.AlignLeft,
-        )
-        layout.addSpacing(12)
-        backup_actions = QHBoxLayout()
-        backup_actions.addWidget(
-            button("Проверить резервную копию", lambda: self.verify_copy(panel=self._welcome_forms))
-        )
-        backup_actions.addWidget(
-            button(
-                "Восстановить из резервной копии",
-                lambda: self.restore_book(panel=self._welcome_forms),
-            )
-        )
-        backup_actions.addStretch()
-        layout.addLayout(backup_actions)
-        layout.addWidget(
+        row.addWidget(
             button(
                 "Подключить телефон",
                 lambda: self.root_stack.setCurrentWidget(self._welcome_pairing_page),
-            ),
-            alignment=Qt.AlignmentFlag.AlignLeft,
+            )
         )
-        layout.addWidget(label("Недавние книги", "brand"))
+        stack.addLayout(row)
+        self.recent_section = QWidget()
+        self.recent_section.setObjectName("recentSection")
+        recent = QVBoxLayout(self.recent_section)
+        recent.setContentsMargins(0, 8, 0, 0)
+        recent.addWidget(label("Недавние книги", "sectionTitle"))
         self.recent_books_list = QListWidget()
         self.recent_books_list.setAccessibleName("Недавние книги на этом компьютере")
-        self.recent_books_list.setMaximumHeight(190)
         self.recent_books_list.itemDoubleClicked.connect(self._open_recent_item)
-        layout.addWidget(self.recent_books_list)
+        recent.addWidget(self.recent_books_list)
         recent_actions = QHBoxLayout()
         self.open_recent_button = button(
             "Открыть выбранную", lambda: self.open_recent_book(panel=self._welcome_forms)
@@ -1879,10 +1883,32 @@ class MainWindow(QMainWindow):
         recent_actions.addWidget(self.open_recent_button)
         recent_actions.addWidget(self.forget_recent_button)
         recent_actions.addStretch()
-        layout.addLayout(recent_actions)
+        recent.addLayout(recent_actions)
+        stack.addWidget(self.recent_section)
         self.recent_books_list.itemSelectionChanged.connect(self._recent_selection)
         self._refresh_recent_books()
-        layout.addSpacing(20)
+        layout.addWidget(books)
+
+        self.welcome_guide = self._first_steps(self._finish_intro)
+        done = self.welcome_guide.findChild(QPushButton)
+        assert done is not None
+        self.intro_done = done
+        seen = self._onboarding_settings.value("first_steps_seen", False, type=bool)
+        self.welcome_guide.setVisible(not seen)
+        self.guide_button.setVisible(bool(seen))
+        layout.addWidget(self.welcome_guide)
+        backup_actions = QHBoxLayout()
+        backup_actions.addWidget(
+            button(
+                "Восстановить из резервной копии",
+                lambda: self.restore_book(panel=self._welcome_forms),
+            )
+        )
+        backup_actions.addWidget(
+            button("Проверить резервную копию", lambda: self.verify_copy(panel=self._welcome_forms))
+        )
+        backup_actions.addStretch()
+        layout.addLayout(backup_actions)
         layout.addWidget(
             label(
                 f"Предварительная сборка {__version__} · Используйте только проверочные данные",
@@ -1895,13 +1921,6 @@ class MainWindow(QMainWindow):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(page)
         return scroll
-        appearance = QHBoxLayout()
-        appearance.addWidget(label("Тема оформления", "muted"))
-        theme_selector = self._themes.selector()
-        theme_selector.setMaximumWidth(240)
-        appearance.addWidget(theme_selector)
-        appearance.addStretch()
-        layout.addLayout(appearance)
 
     def _action_button(self, action: QAction) -> QPushButton:
         result = button(action.text(), action.trigger)
@@ -1917,7 +1936,6 @@ class MainWindow(QMainWindow):
     def _bonuses_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.addWidget(label("Бонусы", "heading"))
         layout.addWidget(
             label(
                 "Программы лояльности, отдельные остатки и начисления по категориям. "
@@ -1925,6 +1943,7 @@ class MainWindow(QMainWindow):
             )
         )
         self.bonuses_button = self._action_button(self.bonuses_action)
+        self.bonuses_button.setObjectName("primary")
         layout.addWidget(self.bonuses_button)
         layout.addWidget(self._action_button(self.bonus_export_action))
         layout.addStretch()
@@ -1964,13 +1983,11 @@ class MainWindow(QMainWindow):
         ):
             column = QVBoxLayout()
             column.setSpacing(6)
-            heading = label(title)
-            font = heading.font()
-            font.setBold(True)
-            heading.setFont(font)
+            heading = label(title, "sectionTitle")
             column.addWidget(heading)
             for action in actions:
                 widget = self._action_button(action)
+                widget.setObjectName("reportCommand")
                 self.report_buttons.append(widget)
                 column.addWidget(widget)
             column.addStretch()
@@ -2237,10 +2254,10 @@ class MainWindow(QMainWindow):
         sidebar.setObjectName("sidebar")
         sidebar.setFixedWidth(230)
         side = QVBoxLayout(sidebar)
-        side.setContentsMargins(20, 28, 20, 20)
+        side.setContentsMargins(12, 16, 12, 16)
         self.book_title = label("", "brand")
+        self.book_title.setContentsMargins(12, 0, 8, 8)
         side.addWidget(self.book_title)
-        side.addSpacing(25)
         self.navigation = QListWidget()
         self.navigation.addItems(
             [
@@ -2255,11 +2272,15 @@ class MainWindow(QMainWindow):
                 "Настройки",
             ]
         )
+        self.navigation.setObjectName("sections")
+        self.navigation.setAccessibleName("Разделы книги")
         side.addWidget(self.navigation, 1)
-        side.addWidget(label("Локальная книга\nЗашифрованное хранение", "muted"))
+        local_status = label("Книга зашифрована", "muted")
+        local_status.setContentsMargins(12, 4, 0, 4)
+        side.addWidget(local_status)
         self.sidebar = sidebar
         content = QVBoxLayout()
-        content.setContentsMargins(32, 12, 32, 24)
+        content.setContentsMargins(24, 8, 24, 16)
         self.pages = QStackedWidget()
         journal_page = self._journal()
         accounts_page, self._account_forms = self._wrap_actions(self._accounts())
@@ -2349,7 +2370,9 @@ class MainWindow(QMainWindow):
             controls_layout = panel.controls.layout()
             assert controls_layout is not None
             controls_layout.setContentsMargins(20, 4, 20, 4)
-            panel.heading.setContentsMargins(32, 0, 24, 0)
+            header_layout = panel.header.layout()
+            assert header_layout is not None
+            header_layout.setSpacing(24)
             header_owner = panel.header.parentWidget()
             assert header_owner is not None
             owner_layout = header_owner.layout()
@@ -2551,19 +2574,29 @@ class MainWindow(QMainWindow):
         self.balance_notice = label("", "muted")
         layout.addWidget(self.balance_notice)
         self.account_table = QTableView()
+        self._style_register(self.account_table)
         self.account_model = replace_table(self.account_table, ACCOUNT_HEADERS, [])
         self.account_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.account_table.verticalHeader().hide()
         self.account_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.account_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.account_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.account_table.setAlternatingRowColors(True)
         self.account_empty = label(
             "Счетов пока нет. Нажмите «Добавить счёт», чтобы начать.", "emptyState"
         )
         layout.addWidget(self.account_empty)
         layout.addWidget(self.account_table, 1)
         return page
+
+    @staticmethod
+    def _style_register(table: QTableView) -> None:
+        table.setObjectName("register")
+        table.setShowGrid(False)
+        table.setAlternatingRowColors(True)
+        table.verticalHeader().setDefaultSectionSize(max(36, table.fontMetrics().height() + 16))
+        table.horizontalHeader().setDefaultAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
 
     def _journal(self) -> QWidget:
         wrapper = QWidget()
@@ -2584,7 +2617,8 @@ class MainWindow(QMainWindow):
         )
         outer.addWidget(self._journal_forms, 1)
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 20, 0, 0)
+        layout.setContentsMargins(0, 4, 0, 0)
+        layout.setSpacing(10)
         layout.addWidget(self._calendar_reminders.button, 0, Qt.AlignmentFlag.AlignLeft)
         self.journal_notice = label(
             "Переводы исключены из доходов и расходов; комиссия — расход. "
@@ -2600,6 +2634,11 @@ class MainWindow(QMainWindow):
         self.add_operation_button = button(
             "Добавить операцию", lambda: self.add_operation(panel=self._journal_forms), primary=True
         )
+        self.first_account_button = button(
+            "Добавить счёт", lambda: self.add_account(panel=self._journal_forms), primary=True
+        )
+        self.first_account_button.hide()
+        actions.addWidget(self.first_account_button)
         actions.addWidget(self.add_operation_button)
         self.ocr_button = button("Распознать снимок", self._toggle_ocr_input)
         self.ocr_button.setAccessibleName("Распознать карточку или историю операций")
@@ -2621,8 +2660,8 @@ class MainWindow(QMainWindow):
         self.export_button.setParent(page)
         self.import_button.hide()
         self.export_button.hide()
-        self.journal_more = button("Ещё", lambda: None)
-        self.journal_more.setAccessibleName("Дополнительные действия с журналом")
+        self.journal_more = button("Импорт и экспорт", lambda: None)
+        self.journal_more.setAccessibleName("Импорт выписки и экспорт журнала")
         menu = QMenu(self.journal_more)
         self.journal_file_actions: list[tuple[QAction, QPushButton]] = []
         for source in (self.import_button, self.export_button):
@@ -2647,9 +2686,12 @@ class MainWindow(QMainWindow):
         self.journal_filters_toggle.setArrowType(Qt.ArrowType.DownArrow)
         self.journal_filters_toggle.setCheckable(True)
         self.journal_filters_toggle.setAccessibleName("Показать или скрыть фильтры журнала")
-        filter_summary.addWidget(self.journal_filters_toggle)
+        actions.insertWidget(actions.indexOf(self.journal_more), self.journal_filters_toggle)
         self.query_status = label("Все действующие операции", "muted")
         filter_summary.addWidget(self.query_status, 1)
+        self.journal_count = label("", "muted")
+        self.journal_count.setWordWrap(False)
+        filter_summary.addWidget(self.journal_count)
         layout.addLayout(filter_summary)
         self.journal_filters = QWidget()
         self.journal_filters.setObjectName("journalFilters")
@@ -2719,27 +2761,21 @@ class MainWindow(QMainWindow):
         selection.addStretch()
         selection.addWidget(self.delete_operation_button)
         self.journal_selection_tools.hide()
-        self.operation_table = QTableView()
+        self.operation_table = JournalTable()
+        self._style_register(self.operation_table)
+        self.operation_table.setAccessibleName("Журнал операций")
         self.operation_model = replace_table(self.operation_table, JOURNAL_HEADERS, [])
         self.operation_table.verticalHeader().hide()
         self.operation_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.operation_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.operation_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.operation_table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.ResizeToContents
-        )
-        self.operation_table.horizontalHeader().setMaximumSectionSize(400)
-        for column, width in ((2, 160), (3, 180), (6, 200)):
-            self.operation_table.horizontalHeader().setSectionResizeMode(
-                column, QHeaderView.ResizeMode.Interactive
-            )
-            self.operation_table.setColumnWidth(column, width)
+        self.operation_table.configure_columns()
         self.operation_table.selectionModel().selectionChanged.connect(self._update_journal_actions)
         self.operation_table.doubleClicked.connect(
             lambda _: self.edit_operation(panel=self._journal_forms)
         )
         self.journal_empty = label("Операций пока нет.", "emptyState")
-        layout.addWidget(self.journal_empty)
+        layout.addWidget(self.journal_empty, 1, Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.operation_table, 1)
         layout.addWidget(self.journal_selection_tools)
         return wrapper
@@ -2761,6 +2797,9 @@ class MainWindow(QMainWindow):
     @Slot()
     def _update_journal_actions(self) -> None:
         available = self.session is not None and self.session.ledger is not None
+        needs_account = available and not self._account_records
+        self.first_account_button.setVisible(needs_account)
+        self.add_operation_button.setVisible(not needs_account)
         self.add_operation_button.setEnabled(available and bool(self._account_records))
         self.show_deleted.setEnabled(available)
         self.export_button.setEnabled(
@@ -2776,6 +2815,11 @@ class MainWindow(QMainWindow):
             else "Для импорта восстановите копию старой книги в новую папку."
         )
         selected = self._selected_operation() if available else None
+        count = len(self.operation_table.selectionModel().selectedRows())
+        total = len(self._journal_operations)
+        self.journal_count.setText(
+            f"Выбрано {count} из {total}" if count else f"Всего записей · {total}"
+        )
         self.journal_selection_tools.setVisible(selected is not None)
         self.history_operation_button.setEnabled(selected is not None)
         editable = (
@@ -3906,6 +3950,12 @@ class MainWindow(QMainWindow):
             item.setData(Qt.ItemDataRole.UserRole, record.path)
             item.setToolTip(record.path)
             self.recent_books_list.addItem(item)
+        count = self.recent_books_list.count()
+        self.recent_section.setVisible(count > 0)
+        if count:
+            self.recent_books_list.setFixedHeight(
+                min(count, 3) * self.recent_books_list.sizeHintForRow(0) + 6
+            )
         self._recent_selection()
 
     def _recent_selection(self) -> None:
@@ -4011,6 +4061,7 @@ class MainWindow(QMainWindow):
         self.saved_filter_combo.clear()
         self.saved_filter_combo.addItem("Сохранённые фильтры", None)
         self.query_status.setText("Все действующие операции")
+        self.journal_count.clear()
         for widget in (
             self.filter_button,
             self.reset_filter_button,
@@ -4196,18 +4247,27 @@ class MainWindow(QMainWindow):
             self.operation_table,
             JOURNAL_HEADERS,
             journal_rows,
+            right_columns=(4, 5),
             selection_changed=self._update_journal_actions,
         )
+        self.operation_table.setColumnHidden(
+            5, not any(op.draft.fee.minor for op in self._journal_operations)
+        )
+        self.operation_table.setColumnHidden(
+            8, not any(op.draft.tag_ids for op in self._journal_operations)
+        )
+        self.operation_table.setVisible(bool(journal_rows))
+        self.operation_table.fit_columns()
         self.journal_empty.setVisible(not journal_rows)
         self.journal_empty.setText(
             "Эта книга открыта со справочниками. Для операций создайте копию и восстановите "
             "её в новую папку через «Защита и копии». Исходная книга сохранится."
             if ledger is None
-            else "Сначала добавьте счёт в разделе «Счета». Затем можно внести первую операцию."
+            else "Добавьте первый счёт, чтобы записать операцию или загрузить выписку."
             if not accounts
             else "По выбранному фильтру операций нет. Измените или сбросьте фильтр."
             if self._active_query != OperationQuery()
-            else "Операций пока нет. Добавьте операцию вручную или выберите импорт CSV/OFX."
+            else "Добавьте первую операцию или выберите «Импорт и экспорт» → «Импорт выписки»."
         )
         self.journal_notice.setText(
             (
