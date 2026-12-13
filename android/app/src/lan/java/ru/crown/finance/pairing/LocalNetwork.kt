@@ -27,7 +27,11 @@ internal fun localNetworks(context: Context, endpoint: InetAddress): List<LocalN
         val link = manager.getLinkProperties(network) ?: return@mapNotNull null
         if (link.linkAddresses.none { it.address is Inet4Address }) return@mapNotNull null
         val interfaceName = link.interfaceName ?: return@mapNotNull null
-        val onLink = link.routes.any { !it.hasGateway() && it.destination.contains(endpoint) }
+        // До API 29 у прямого маршрута шлюз обозначается нулевым адресом.
+        val onLink = link.routes.any { route ->
+            val gateway = route.gateway
+            (gateway == null || gateway.isAnyLocalAddress) && route.destination.contains(endpoint)
+        }
         val priority = (if (onLink) 2 else 0) + (if (network == active) 1 else 0)
         LocalNetwork(network, interfaceName) to priority
     }.sortedByDescending { it.second }.map { it.first }
