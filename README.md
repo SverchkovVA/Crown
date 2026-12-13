@@ -27,16 +27,27 @@
 
 ## Скриншоты
 
-Журнал операций и отчёт Crown на Windows. Все данные на снимках вымышлены.
+Так выглядит журнал в Windows и на телефоне. Нажмите на снимок, чтобы рассмотреть детали. Все данные вымышлены.
 
 <p align="center">
-  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/50d35e24ddb3f97516516685acf7bf3b63b2ec97/windows-operations.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/50d35e24ddb3f97516516685acf7bf3b63b2ec97/windows-operations.png" alt="Журнал Crown: в учебной книге видны даты, счета, категории и суммы операций" width="780"></a>
+  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/windows-operations.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/windows-operations.png" alt="Журнал Crown: в учебной книге видны даты, счета, категории и суммы операций" width="614"></a>
+  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/android-operations.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/android-operations.png" alt="Операции за месяц и остаток в Crown для Android" width="175"></a>
 </p>
 
 <details>
-<summary>График доходов и расходов по месяцам</summary>
+<summary>Android · отчёты и тёмная тема с увеличенным шрифтом</summary>
 
-[![Отчёт Crown с доходами и расходами учебной книги за четыре месяца](https://raw.githubusercontent.com/SverchkovVA/Crown/50d35e24ddb3f97516516685acf7bf3b63b2ec97/windows-report.png)](https://raw.githubusercontent.com/SverchkovVA/Crown/50d35e24ddb3f97516516685acf7bf3b63b2ec97/windows-report.png)
+<p align="center">
+  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/android-reports.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/android-reports.png" alt="Сводка и расходы по категориям за месяц" width="247"></a>
+  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/android-dark.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/android-dark.png" alt="Журнал в тёмной теме со шрифтом 130%" width="247"></a>
+</p>
+
+</details>
+
+<details>
+<summary>Windows · график доходов и расходов по месяцам</summary>
+
+[![Отчёт Crown с доходами и расходами учебной книги за четыре месяца](https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/windows-report.png)](https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/windows-report.png)
 
 </details>
 
@@ -71,12 +82,12 @@
 
 Откройте скачанный `Crown-Android.apk` на телефоне. APK также лежит в корне репозитория.
 
-> **Публичная предварительная версия.** Windows `0.2.0.dev149` · Android `0.1.0-dev48-lan`. Программа для Windows поставляется без цифровой подписи, APK подписан отладочным ключом.
+> **Публичная предварительная версия.** Windows `0.2.0.dev150` · Android `0.1.0-dev49-lan`. Программа для Windows поставляется без цифровой подписи, APK подписан отладочным ключом.
 
 ## Первый запуск
 
 1. Создайте финансовую книгу и задайте пароль.
-2. Добавьте счёт и укажите начальный остаток.
+2. Добавьте счёт. В Windows выберите «Счета» → «Начальный остаток», чтобы записать сумму на дату начала учёта.
 3. Запишите первый доход или расход. Для движения денег между своими счетами выберите «Перевод».
 
 <details>
