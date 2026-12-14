@@ -319,7 +319,10 @@ class JournalUiTest {
         rule.activity.runOnUiThread {
             rule.activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             rule.activity.setContent { CrownTheme {
-                FinanceScreen(DemoState.Ready(searchSnapshot), {}, "Учебная", {}, commands())
+                FinanceScreen(
+                    DemoState.Ready(searchSnapshot), {}, "Учебная", {},
+                    commands().copy(pairComputer = { error("Журнал не должен начинать обмен") }),
+                )
             } }
         }
         rule.onNodeWithContentDescription("Предыдущий месяц").assertIsDisplayed()
@@ -327,6 +330,7 @@ class JournalUiTest {
         rule.onNodeWithText("Добавить операцию").assertIsDisplayed()
         rule.onNodeWithText("Поиск и фильтры").assertIsDisplayed()
         rule.onNodeWithContentDescription("Настройки").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Обмен с компьютером").assertIsDisplayed()
         saveImage("journal-start", editor = false)
         val settings = rule.onAllNodesWithText("Настройки", useUnmergedTree = true)
         if (settings.fetchSemanticsNodes().isNotEmpty()) {
@@ -560,6 +564,57 @@ class JournalUiTest {
     }
 
     @Test
+    fun menuAndTourUseRealPagesWithoutOpeningConnection() {
+        var requests = 0
+        val preferences = rule.activity.getSharedPreferences("navigation", android.content.Context.MODE_PRIVATE)
+        val before = preferences.pins()
+        try {
+            preferences.savePins(defaultPins)
+            rule.activity.runOnUiThread {
+                rule.activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                rule.activity.setContent {
+                    CrownTheme {
+                        FinanceScreen(DemoState.Ready(snapshot), {}, "Учебная", {}, commands().copy(pairComputer = { requests++ }))
+                    }
+                }
+            }
+            rule.onNodeWithContentDescription("Обмен с компьютером").assertIsDisplayed().performClick()
+            rule.onNodeWithText("Подключить компьютер").assertIsDisplayed()
+            assertEquals(0, requests)
+            rule.onNodeWithContentDescription("Назад").performClick()
+            rule.onNodeWithText("Поиск и фильтры").assertIsDisplayed()
+            rule.onNodeWithContentDescription("Настройки").performClick()
+            rule.onNodeWithText("Нижняя панель").assertIsDisplayed()
+            saveImage("settings", editor = false)
+            rule.onNodeWithText("Нижняя панель").performClick()
+            saveImage("customize", editor = false)
+            rule.onNodeWithContentDescription("Закрепить Счета").performClick()
+            rule.onNodeWithContentDescription("Закрепить Бонусы").performScrollTo().performClick()
+            rule.onNodeWithContentDescription("Выше · Бонусы").performClick()
+            rule.onNodeWithContentDescription("Бонусы").assertIsDisplayed()
+            rule.runOnIdle { assertEquals(listOf(Section.Directory, Section.Bonuses, Section.Reports), preferences.pins()) }
+            rule.onNodeWithText("По умолчанию").performScrollTo().performClick()
+            rule.onNodeWithContentDescription("Счета").assertIsDisplayed()
+            rule.onNodeWithContentDescription("Категории").performClick()
+            rule.onNodeWithText("Правила категорий").assertIsDisplayed()
+            saveImage("categories", editor = false)
+            rule.onNodeWithContentDescription("Настройки").performClick()
+            rule.onNodeWithText("Пройти обучение").performClick()
+            rule.onNodeWithText("Пропустить").assertIsDisplayed()
+            saveImage("tour", editor = false)
+            rule.onNodeWithText("Далее").performClick()
+            rule.onNodeWithText("Назад").performClick()
+            rule.onNodeWithText("Шаг 1 из 5", substring = true).assertIsDisplayed()
+            repeat(4) { rule.onNodeWithText("Далее").performClick() }
+            rule.onNodeWithText("Готово").performClick()
+            rule.onNodeWithText("Нижняя панель").assertIsDisplayed()
+            assertEquals(0, requests)
+        } finally {
+            preferences.savePins(before)
+        }
+    }
+
+    @Test
     fun bonusPageKeepsProgramBalancesSeparateAndEditsInitiallySelectedProgram() {
         val programs = listOf(BonusProgramEvent(1, "a", "Магазин", false, 1), BonusProgramEvent(2, "b", "Другой магазин", false, 2))
         val entries = listOf(
@@ -570,7 +625,8 @@ class JournalUiTest {
             rule.activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             rule.activity.setContent { CrownTheme { FinanceScreen(DemoState.Ready(snapshot.copy(bonuses = BonusState(programs, entries))), {}, "Синтетика", {}, commands()) } }
         }
-        rule.onNodeWithContentDescription("Бонусы").performClick()
+        rule.onNodeWithContentDescription("Категории").performClick()
+        rule.onNodeWithText("Бонусы").performScrollTo().performClick()
         rule.onNodeWithText("Программа: Другой магазин").assertIsDisplayed().performClick()
         rule.onNodeWithText("Магазин", useUnmergedTree = true).performClick()
         rule.onNodeWithTag("bonus-list").performScrollToNode(hasText("1,25 баллов"))

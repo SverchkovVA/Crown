@@ -53,13 +53,17 @@ class BookRoundTripTest {
         }
         try {
             field("Название книги", title)
+            rule.onNodeWithText("Далее").performScrollTo().performClick()
             field("Парольная фраза", old)
             field("Повторите парольную фразу", old)
             rule.onNodeWithText("Создать книгу").performScrollTo().performClick()
             waitText("Записал код")
+            rule.onNodeWithText("Я сохранил код отдельно от книги").performScrollTo().performClick()
             created = true
             rule.onNodeWithText("Записал код").performScrollTo().performClick()
             rule.activity.runOnUiThread { rule.activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+            waitText("Пропустить")
+            rule.onNodeWithText("Пропустить").assertIsDisplayed().performClick()
             waitText("Добавить счёт")
             rule.onNodeWithText("Добавить счёт").performClick()
             field("Название счёта", "Учебный счёт")

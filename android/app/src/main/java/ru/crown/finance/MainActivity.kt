@@ -97,6 +97,7 @@ internal sealed interface Workspace {
         val paymentAlerts: Boolean = false,
         val transferPreflight: String? = null,
         val pairingBookId: String? = null,
+        val newBook: Boolean = false,
     ) : Workspace
 }
 
@@ -243,7 +244,7 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
             return
         }
         val number = locations.nextNumber()
-        access(number, password, "Не удалось создать книгу") { repository(number).create(name, password) }
+        access(number, password, "Не удалось создать книгу", newBook = true) { repository(number).create(name, password) }
     }
 
     fun open(password: CharArray, recovery: Boolean) {
@@ -262,6 +263,7 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
         number: Int,
         credential: CharArray,
         failure: String,
+        newBook: Boolean = false,
         unlock: suspend () -> Pair<BookSession, String?>,
     ) {
         val access = mutableState.value as? Workspace.Access
@@ -295,6 +297,7 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
                         number, book.identity.name, snapshot, recoveryCode, statement = statement?.document, image = image?.value,
                         paymentAlerts = reminders.getOrDefault(false),
                         pairingBookId = book.identity.id,
+                        newBook = newBook,
                         error = "Не удалось обновить напоминания о платежах".takeIf { reminders.isFailure },
                     )
                     if (statement != null) pendingStatement = null
@@ -606,6 +609,11 @@ internal class CrownViewModel(application: Application) : AndroidViewModel(appli
     fun acknowledgeRecovery() {
         val book = mutableState.value as? Workspace.Book ?: return
         mutableState.value = book.copy(recoveryCode = null)
+    }
+
+    fun finishSetup() {
+        val book = mutableState.value as? Workspace.Book ?: return
+        if (book.recoveryCode == null) mutableState.value = book.copy(newBook = false)
     }
 
     fun closeBook(background: Boolean = false) {
@@ -928,7 +936,7 @@ class MainActivity : ComponentActivity() {
                     is Workspace.Book -> {
                         val code = workspace.recoveryCode
                         if (code != null) {
-                            RecoveryScreen(code, model::acknowledgeRecovery)
+                            RecoveryScreen(code, model::acknowledgeRecovery, workspace.newBook)
                         } else {
                             val pairComputer = ru.crown.finance.pairing.pairingAction(this@MainActivity)
                             val commands = BookCommands(
@@ -970,6 +978,7 @@ class MainActivity : ComponentActivity() {
                                     FinanceScreen(
                                         DemoState.Ready(workspace.snapshot), {}, workspace.name, { model.closeBook() },
                                         commands, notice = workspace.message,
+                                        newBook = workspace.newBook, finishSetup = model::finishSetup,
                                     )
                                 }
                             }

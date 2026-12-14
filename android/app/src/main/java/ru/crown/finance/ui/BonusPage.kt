@@ -38,11 +38,10 @@ internal fun BonusPage(snapshot: LedgerSnapshot, commands: BookCommands) {
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).testTag("bonus-list"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
-                WorkspaceTitle("Бонусы")
+                MonthHeader("Бонусы", snapshot.month, commands)
                 TextButton({ selectedId = null; programEditor = true; commands.clearError() }, enabled = !commands.busy) { Text("Новая программа") }
             }
             item { Text("Баллы программ лояльности учитываются отдельно от денег.") }
-            item { Text(monthLabel(snapshot.month), style = MaterialTheme.typography.titleMedium); MonthActions(commands) }
             if (program == null) item { Text("Добавьте программу, чтобы вести начисления и списания бонусов.") }
             else {
                 item {

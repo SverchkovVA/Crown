@@ -48,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -101,9 +102,12 @@ private val DayFormat = DateTimeFormatter.ofPattern("d MMMM", Russian)
 private val MoneyPanel = Color(0xFF124A39)
 private val MoneyPanelLabel = Color(0xFFD1E9DE)
 
-private enum class Section(val title: String, val icon: Int) {
+internal enum class Section(val title: String, val icon: Int) {
     Operations("Операции", R.drawable.ic_operations),
     Bonuses("Бонусы", R.drawable.ic_bonus),
+    Directory("Категории", R.drawable.ic_categories),
+    Customize("Нижняя панель", R.drawable.ic_operations),
+    Computer("Компьютер", R.drawable.ic_sync),
     Accounts("Счета", R.drawable.ic_accounts),
     Reports("Отчёты", R.drawable.ic_reports),
     Planning("Бюджеты и цели", R.drawable.ic_reports),
@@ -119,7 +123,8 @@ private enum class Section(val title: String, val icon: Int) {
 private val Section.navigationTab: Section
     get() = when (this) {
         Section.Planning, Section.Calendars, Section.Investments, Section.Deposits -> Section.Reports
-        Section.History, Section.Periods -> Section.Protection
+        Section.History, Section.Periods, Section.Customize, Section.Computer -> Section.Protection
+        Section.Bonuses -> Section.Directory
         Section.Reconciliations -> Section.Accounts
         else -> this
     }
@@ -134,8 +139,33 @@ internal fun FinanceScreen(
     leave: () -> Unit,
     commands: BookCommands? = null,
     notice: String? = null,
+    newBook: Boolean = false,
+    finishSetup: () -> Unit = {},
 ) {
-    var tab by remember { mutableStateOf(Section.Operations.name) }
+    val preferences = navigationPreferences()
+    var pins by remember(preferences) { mutableStateOf(preferences.pins()) }
+    val destinations = if (commands == null) listOf(Section.Operations, Section.Accounts)
+        else listOf(Section.Operations) + pins + Section.Protection
+    var tour by remember { mutableIntStateOf(if (newBook) 0 else -1) }
+    var tourOrigin by remember { mutableStateOf(Section.Operations) }
+    var tab by remember { mutableStateOf(if (newBook) guideSteps.first().page.name else Section.Operations.name) }
+
+    var computerOrigin by remember { mutableStateOf(Section.Protection) }
+
+    fun navigate(page: Section) {
+        if (page == Section.Computer && tab != Section.Computer.name) computerOrigin = Section.valueOf(tab)
+        if (tour >= 0) {
+            tour = -1
+            if (newBook) finishSetup()
+        }
+        tab = page.name
+    }
+
+    fun showStep(index: Int) {
+        tour = index
+        tab = guideSteps[index].page.name
+    }
+
     var journalQuery by remember { mutableStateOf(JournalQuery()) }
     var tagOperation by remember { mutableStateOf<Operation?>(null) }
     var detailsId by remember { mutableStateOf<String?>(null) }
@@ -155,15 +185,26 @@ internal fun FinanceScreen(
     val operationsScroll = rememberLazyListState()
     val accountsScroll = rememberLazyListState()
     val section = Section.valueOf(tab)
+    val selected = when {
+        section in destinations -> section
+        section.navigationTab in destinations -> section.navigationTab
+        else -> Section.Protection
+    }
     val snapshot = (state as? DemoState.Ready)?.snapshot
     val filter = snapshot?.balances?.firstOrNull { it.account.id == journalQuery.accountId }
     LaunchedEffect(journalQuery.accountId, snapshot?.month) { operationsScroll.scrollToItem(0) }
 
     BackHandler(detailsId == null && editor == null) {
-        if (section != section.navigationTab) {
+        if (tour >= 0) {
+            if (tour == 0) navigate(tourOrigin) else showStep(tour - 1)
+        } else if (section == Section.Computer) {
+            navigate(computerOrigin)
+        } else if (section !in destinations && section != section.navigationTab) {
             tab = section.navigationTab.name
+        } else if (section !in destinations) {
+            tab = Section.Protection.name
         } else if (section != Section.Operations || journalQuery.accountId != null) {
-            tab = Section.Operations.name
+            navigate(Section.Operations)
             journalQuery = journalQuery.copy(accountId = null)
         } else {
             leave()
@@ -173,7 +214,9 @@ internal fun FinanceScreen(
     Scaffold(
         topBar = {
             Column {
-                BookBar(bookName, leave)
+                val showComputer = section != Section.Computer && commands?.pairComputer != null && snapshot != null
+                BookBar(bookName, leave, if (showComputer) ({ navigate(Section.Computer) }) else null)
+                if (tour >= 0) TourHint(tour, ::showStep) { navigate(tourOrigin) }
                 if (snapshot != null && snapshot.availableCurrencies.size > 1 && commands?.selectCurrency != null) {
                     Box(Modifier.padding(horizontal = 20.dp)) {
                         Choice("Валюта", snapshot.currency, snapshot.availableCurrencies, MoneyCurrency::name,
@@ -205,9 +248,6 @@ internal fun FinanceScreen(
                             }
                         }
                         BoxWithConstraints(Modifier.fillMaxWidth()) {
-                            val destinations = Section.entries.filter {
-                                it == it.navigationTab && (commands != null || it == Section.Operations || it == Section.Accounts)
-                            }
                             val measurer = rememberTextMeasurer()
                             val available = with(LocalDensity.current) {
                                 (maxWidth / destinations.size - 6.dp).roundToPx()
@@ -222,9 +262,9 @@ internal fun FinanceScreen(
                                 for (destination in destinations) {
                                     NavigationBarItem(
                                         modifier = Modifier.semantics { contentDescription = destination.title },
-                                        selected = section.navigationTab == destination,
+                                        selected = selected == destination,
                                         onClick = {
-                                            tab = destination.name
+                                            navigate(destination)
                                         },
                                         icon = { Icon(painterResource(destination.icon), contentDescription = null) },
                                         label = if (labelStyle == null) null else ({
@@ -274,13 +314,25 @@ internal fun FinanceScreen(
                         commands = commands,
                     )
                     Section.Bonuses -> commands?.let { BonusPage(state.snapshot, it) }
+                    Section.Customize -> PinPage(
+                        pins,
+                        save = { pins = it; preferences.savePins(it) },
+                        back = { navigate(Section.Protection) },
+                    )
+                    Section.Computer -> commands?.let { ComputerPage(it) { navigate(computerOrigin) } }
+                    Section.Directory -> DirectoryPage(
+                        categories = { commands?.clearError(); editor = EditorSection.Categories },
+                        rules = { commands?.clearError(); editor = EditorSection.Rules },
+                        tags = { commands?.clearError(); editor = EditorSection.Organization },
+                        bonuses = { navigate(Section.Bonuses) },
+                    )
                     Section.Accounts -> AccountsPage(
                         state.snapshot, accountsScroll,
-                        reconcile = { tab = Section.Reconciliations.name }.takeIf { commands != null },
+                        reconcile = { navigate(Section.Reconciliations) }.takeIf { commands != null },
                         manage = { editor = EditorSection.ManageAccounts }.takeIf { commands != null },
                     ) {
                         journalQuery = JournalQuery(accountId = it.account.id)
-                        tab = Section.Operations.name
+                        navigate(Section.Operations)
                     }
                     Section.History -> HistoryPage(state.snapshot.history) { detailsId = it.id }
                     Section.Periods -> commands?.let { PeriodsPage(state.snapshot, it) }
@@ -291,7 +343,7 @@ internal fun FinanceScreen(
                     Section.Planning -> commands?.let { PlanningPage(state.snapshot, it, { tab = Section.Reports.name }, { operation -> detailsId = operation.id }) }
                     Section.Investments -> commands?.let { InvestmentsPage(state.snapshot, it) { tab = Section.Reports.name } }
                     Section.Deposits -> commands?.let { DepositsPage(state.snapshot, it) { tab = Section.Reports.name } }
-                    Section.Reports -> ReportsPage(state.snapshot, commands, openDeposits = { tab = Section.Deposits.name }, openPlanning = { tab = Section.Planning.name }, openCalendars = { tab = Section.Calendars.name }, openInvestments = { tab = Section.Investments.name }) {
+                    Section.Reports -> ReportsPage(state.snapshot, commands, openDeposits = { navigate(Section.Deposits) }, openPlanning = { navigate(Section.Planning) }, openCalendars = { navigate(Section.Calendars) }, openInvestments = { navigate(Section.Investments) }) {
                         commands?.clearError()
                         editor = EditorSection.Export
                     }
@@ -300,16 +352,16 @@ internal fun FinanceScreen(
                             commands?.clearError()
                             editor = EditorSection.Backup
                         },
-                        openHistory = { tab = Section.History.name },
-                        openCategories = {
-                            commands?.clearError()
-                            editor = EditorSection.Categories
-                        },
+                        openHistory = { navigate(Section.History) },
+                        openCategories = { navigate(Section.Directory) },
+                        openComputer = { navigate(Section.Computer) },
+                        openMenu = { navigate(Section.Customize) },
+                        openSection = ::navigate,
+                        hidden = shortcuts - pins.toSet(),
+                        replay = { tourOrigin = Section.Protection; showStep(0) },
                         inspectBackup = { commands?.inspectBackup?.invoke() },
-                        openPeriods = { tab = Section.Periods.name },
+                        openPeriods = { navigate(Section.Periods) },
                         openBanks = { editor = EditorSection.Banks },
-                        openOrganization = { editor = EditorSection.Organization },
-                        openRules = { editor = EditorSection.Rules },
                         changePassword = { editor = EditorSection.Password; commands?.clearError() },
                         commands = commands,
                     )
@@ -370,27 +422,38 @@ internal fun FinanceScreen(
 }
 
 @Composable
-private fun BookBar(name: String, leave: () -> Unit) {
+private fun BookBar(name: String, leave: () -> Unit, computer: (() -> Unit)?) {
     Surface(color = MaterialTheme.colorScheme.background) {
-        Row(
-            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(painterResource(R.drawable.ic_crown), null, Modifier.size(28.dp), tint = Color.Unspecified)
-            Text(
-                "Crown",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Text(
-                name, Modifier.weight(1f),
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = leave) { Text("Закрыть") }
+        BoxWithConstraints(Modifier.fillMaxWidth().statusBarsPadding()) {
+            val compact = maxWidth / LocalDensity.current.fontScale < 365.dp
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_crown), if (compact) "Crown" else null,
+                    Modifier.size(28.dp), tint = Color.Unspecified,
+                )
+                if (!compact) {
+                    Text(
+                        "Crown",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Text(
+                    name, Modifier.weight(1f),
+                    maxLines = if (compact) 2 else 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                computer?.let { open ->
+                    IconButton(onClick = open) { Icon(painterResource(R.drawable.ic_sync), "Обмен с компьютером") }
+                }
+                TextButton(onClick = leave) { Text("Закрыть") }
+            }
         }
     }
 }
@@ -505,8 +568,10 @@ private fun AccountsPage(
             PageTitle("Счета", "Остатки на ${snapshot.month.atEndOfMonth().format(DayFormat)}")
             Spacer(Modifier.height(16.dp))
             BalancePanel("Всего на счетах", snapshot.totalMinor, currency = snapshot.currency)
-            if (reconcile != null) OutlinedButton(reconcile, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Сверка остатков") }
-            if (manage != null) OutlinedButton(manage, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Управление счетами") }
+            if (reconcile != null || manage != null) GroupLabel("Управление")
+            if (reconcile != null) MenuRow("Сверка остатков", R.drawable.ic_reports, open = reconcile)
+            if (manage != null) MenuRow("Управление счетами", R.drawable.ic_accounts, open = manage)
+            if (snapshot.balances.isNotEmpty()) GroupLabel("Мои счета")
             Spacer(Modifier.height(20.dp))
         }
         items(snapshot.balances, key = { it.account.id }) { balance ->
@@ -542,7 +607,7 @@ private fun AccountsPage(
 }
 
 @Composable
-private fun MonthHeader(title: String, month: YearMonth, commands: BookCommands?) {
+internal fun MonthHeader(title: String, month: YearMonth, commands: BookCommands?) {
     Row(
         Modifier.fillMaxWidth().padding(bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -787,20 +852,6 @@ private fun OperationDetails(
 }
 
 @Composable
-private fun ReportLink(title: String, open: () -> Unit) {
-    Surface(onClick = open, color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-            Icon(painterResource(R.drawable.ic_chevron), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-}
-
-@Composable
 private fun ReportsPage(snapshot: LedgerSnapshot, commands: BookCommands?, openDeposits: () -> Unit, openPlanning: () -> Unit, openCalendars: () -> Unit, openInvestments: () -> Unit, export: () -> Unit) {
     val totals = remember(snapshot) { categoryTotals(snapshot) }
     LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), modifier = Modifier.fillMaxSize()) {
@@ -809,11 +860,12 @@ private fun ReportsPage(snapshot: LedgerSnapshot, commands: BookCommands?, openD
             BalancePanel("Остаток на конец месяца", snapshot.totalMinor, snapshot)
             Spacer(Modifier.height(12.dp))
             if (commands != null) {
-                if (commands.saveInvestment != null) ReportLink("Инвестиции", openInvestments)
+                GroupLabel("Планирование и сбережения")
+                if (commands.saveInvestment != null) MenuRow("Инвестиции", open = openInvestments)
                 if (snapshot.currency == MoneyCurrency.RUB) {
-                    ReportLink("Вклады · прогноз процентов", openDeposits)
-                    ReportLink("Бюджеты и цели", openPlanning)
-                    ReportLink("Регулярные платежи", openCalendars)
+                    MenuRow("Вклады · прогноз процентов", open = openDeposits)
+                    MenuRow("Бюджеты и цели", open = openPlanning)
+                    MenuRow("Регулярные платежи", open = openCalendars)
                 } else {
                     Text("Вклады и планы доступны в разделе RUB.")
                 }

@@ -16,6 +16,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +51,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 import ru.crown.finance.R
 import ru.crown.finance.Workspace
 
@@ -93,7 +97,7 @@ internal fun AccessScreen(
         mutableStateOf(!onboarding.getBoolean("first_steps_seen", false))
     }
     LaunchedEffect(onboarding) {
-        if (guideVisible) onboarding.edit().putBoolean("first_steps_seen", true).apply()
+        if (guideVisible) onboarding.edit { putBoolean("first_steps_seen", true) }
     }
     val guide: @Composable () -> Unit = {
         AccessGuide(guideVisible) { guideVisible = !guideVisible }
@@ -197,12 +201,47 @@ private fun BookAccessForm(
     var recovery by remember { mutableStateOf(false) }
     var mismatch by remember { mutableStateOf(false) }
     val opening = number != null
-    BackHandler(enabled = !state.busy && (state.creating || state.numbers.size > 1), onBack = listBooks)
+    var accessStep by remember { mutableStateOf(false) }
+    fun backToName() {
+        secret = ""
+        confirmation = ""
+        mismatch = false
+        accessStep = false
+    }
+    BackHandler(enabled = !state.busy && (accessStep || state.creating || state.numbers.size > 1)) {
+        if (accessStep) backToName() else listBooks()
+    }
+    if (!opening && !accessStep) {
+        WorkspaceSurface {
+            AccessHeading("Новая книга")
+            WizardStep(1, "Название книги")
+            Text("Книга будет храниться на этом устройстве. Для каждой книги нужен свой пароль.")
+            Entry(title, { title = it.take(100) }, "Название книги", state.busy)
+            state.error?.let { FormError(it) }
+            state.message?.let { StatusText(it) }
+            Button({ accessStep = true }, Modifier.fillMaxWidth(), enabled = !state.busy && title.isNotBlank()) {
+                Text("Далее")
+            }
+            if (state.numbers.isEmpty()) {
+                guide()
+                pairComputer?.let { action ->
+                    TextButton(action, enabled = !state.busy) { Text("Подключить компьютер") }
+                }
+                TextButton(chooseBackup, enabled = !state.busy) { Text("Восстановить книгу из копии") }
+                OutlinedButton(demo, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Учебная книга") }
+            } else {
+                OutlinedButton(listBooks, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Все книги") }
+            }
+        }
+        return
+    }
     WorkspaceSurface {
         val action = if (opening) "Открыть книгу" else "Создать книгу"
         AccessHeading(if (opening) "Книга $number" else "Новая книга")
         if (!opening) {
-            Entry(title, { title = it.take(100) }, "Название книги", state.busy)
+            WizardStep(2, "Защита книги")
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text("Выберите уникальную парольную фразу. После создания запишите код восстановления.")
         }
         SecretField(
             secret, {
@@ -234,7 +273,7 @@ private fun BookAccessForm(
                     if (opening) open(credential, recovery) else create(title, credential)
                 }
             },
-            enabled = !state.busy && secret.isNotEmpty() && (opening || title.isNotBlank()),
+            enabled = !state.busy && secret.isNotEmpty() && (opening || (title.isNotBlank() && confirmation.isNotEmpty())),
             modifier = Modifier.fillMaxWidth(),
         ) { Text(action) }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -249,17 +288,21 @@ private fun BookAccessForm(
                 Text(if (recovery) "Ввести парольную фразу" else "Войти по коду восстановления")
             }
         }
-        if (state.numbers.isEmpty()) {
-            guide()
-            pairComputer?.let { action ->
-                TextButton(action, enabled = !state.busy) { Text("Подключить компьютер") }
-            }
-            TextButton(chooseBackup, enabled = !state.busy) { Text("Восстановить книгу из копии") }
-            OutlinedButton(demo, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Учебная книга") }
-        } else {
+        if (opening) {
             OutlinedButton(listBooks, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Все книги") }
+        } else {
+            OutlinedButton(::backToName, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Назад") }
         }
     }
+}
+
+@Composable
+private fun WizardStep(step: Int, title: String) {
+    Text(
+        "Шаг " + step + " из 3 · " + title, Modifier.semantics { heading() },
+        style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
+    )
+    LinearProgressIndicator(progress = { step / 3f }, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable
@@ -336,9 +379,16 @@ internal fun StatusText(message: String) {
 }
 
 @Composable
-internal fun RecoveryScreen(code: String, acknowledge: () -> Unit) {
+internal fun RecoveryScreen(code: String, acknowledge: () -> Unit, newBook: Boolean = false) {
+    var saved by remember(code) { mutableStateOf(false) }
+    BackHandler { }
     WorkspaceSurface {
-        WorkspaceTitle("Код восстановления")
+        if (newBook) {
+            AccessHeading("Новая книга")
+            WizardStep(3, "Код восстановления")
+        } else {
+            WorkspaceTitle("Код восстановления")
+        }
         Text("Запишите код. Он позволит открыть книгу на этом устройстве, если вы забудете парольную фразу.")
         Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
             Text(
@@ -347,7 +397,17 @@ internal fun RecoveryScreen(code: String, acknowledge: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
             )
         }
-        Button(acknowledge, Modifier.fillMaxWidth()) { Text("Записал код") }
+        if (newBook) {
+            Row(
+                Modifier.fillMaxWidth().toggleable(saved, role = Role.Checkbox, onValueChange = { saved = it }).padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = saved, onCheckedChange = null)
+                Text("Я сохранил код отдельно от книги")
+            }
+        }
+        Button(acknowledge, Modifier.fillMaxWidth(), enabled = !newBook || saved) { Text("Записал код") }
     }
 }
 
