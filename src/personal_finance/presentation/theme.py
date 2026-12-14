@@ -6,7 +6,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
-from PySide6.QtWidgets import QApplication, QComboBox, QListWidget, QToolButton, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QListWidget,
+    QPushButton,
+    QToolButton,
+    QWidget,
+)
 
 from personal_finance.presentation.window_chrome import apply_caption_theme
 
@@ -49,12 +56,35 @@ QMainWindow, QDialog, QWidget {
 }
 QLabel { background: transparent; }
 QLabel#heading { font-size: 26px; font-weight: 600; }
+QPushButton#moveSection { font-size: 17px; padding: 3px 10px; min-height: 22px;
+    background: transparent; border: 1px solid transparent; }
+QPushButton#moveSection:hover { background: #e2f0e9; }
+QPushButton#moveSection:focus { border-color: #155c9b; }
+QPushButton#moveSection:disabled { color: #a9bdc8; }
+QPushButton#sideCommand { text-align: left; background: transparent;
+    border-color: transparent; padding-left: 12px; }
+QPushButton#sideCommand:hover { background: #cce8da; }
+QPushButton#sideCommand:focus { border-color: #155c9b; }
+QPushButton#sideCommand::menu-indicator { right: 12px; }
+QListWidget#sections::item { min-height: 30px; }
+QTabBar#related::tab, QTabWidget#preferences QTabBar::tab {
+    background: transparent; padding: 10px 12px; border: none; border-bottom: 2px solid #d5dfe5;
+}
+QTabBar#related::tab:selected, QTabWidget#preferences QTabBar::tab:selected {
+    color: #12634b; font-weight: 600; border-bottom: 3px solid #17694f; background: #e6f3ed;
+}
+QTabBar#related::tab:hover, QTabWidget#preferences QTabBar::tab:hover { background: #e2f0e9; }
+QTabBar#related::tab:focus, QTabWidget#preferences QTabBar::tab:focus {
+    border-bottom-color: #155c9b; }
+QTabWidget#preferences::pane { border: none; }
 QLabel#sectionTitle { font-size: 18px; font-weight: 600; }
 QFrame#guide { background: #e6f3ed; border: 1px solid #b9daca; border-radius: 12px; }
 QWidget#recentSection { background: transparent; }
 QWidget#recentSection QListWidget::item { padding: 8px; margin: 1px 0; }
-QPushButton#reportCommand { text-align: left; padding: 12px 16px; }
-QPushButton#reportCommand:focus { padding: 11px 15px; }
+QPushButton#reportCommand { text-align: left; padding: 10px 14px; border-color: #d5dfe5; }
+QPushButton#reportCommand:hover { border-color: #17694f; }
+QPushButton#reportCommand:focus { border-color: #155c9b; }
+QPushButton#reportCommand:focus { padding: 9px 13px; }
 QLabel#muted { color: #4e626e; }
 QLabel#brand { font-size: 23px; font-weight: 600; color: #12634b; }
 QLabel#number { font-size: 28px; font-weight: 600; color: #12634b; }
@@ -142,6 +172,9 @@ QTreeView::item:selected:focus { border: 2px solid #f5c842; }
 QTableCornerButton::section, QHeaderView::section {
     background: #e6eeeb; color: #172b35; border: 0; padding: 10px; font-weight: 600;
 }
+QTreeWidget#catalog { alternate-background-color: #f4f8f6; border: 1px solid #d5dfe5; }
+QTreeWidget#catalog::item { min-height: 34px; padding-left: 4px; }
+QTreeWidget#catalog::item:hover:!selected { background: #e2f0e9; }
 QTableView#register { border: 1px solid #d5dfe5; alternate-background-color: #f4f8f6; }
 QTableView#register::item { padding: 0 6px; }
 QTableView#register::item:hover:!selected { background: #e2f0e9; }
@@ -242,6 +275,8 @@ LIGHT_STYLE = theme_style(False)
 
 # Одинаковая сетка 24 × 24 для значков разделов в обеих темах.
 SECTION_PATHS = {
+    "Телефон": "M6 4Q6 2 8 2H16Q18 2 18 4V20Q18 22 16 22H8Q6 22 6 20ZM11 18H13",
+    "Все разделы": "M4 5H6M10 5H20M4 12H6M10 12H20M4 19H6M10 19H20",
     "Операции": "M4 6h16M4 12h16M4 18h11",
     "Бонусы": "M3 9h18v4H3zM5 13v8h14v-8M12 9v12M12 9C-1 9 8-4 12 9C25 9 16-4 12 9",
     "Отчёты": "M4 4v16h17M9 15v-4M14 15V6M19 15V9",
@@ -259,22 +294,27 @@ SECTION_PATHS = {
 }
 
 
+def _section_icon(title: str, dark: bool) -> QIcon:
+    stroke = "#b8d7ca" if dark else "#345e51"
+    path = SECTION_PATHS[title]
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 24 24">'
+        f'<path d="{path}" fill="none" stroke="{stroke}" stroke-width="1.8" '
+        'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    )
+    pixmap = QPixmap()
+    icon = QIcon()
+    if pixmap.loadFromData(svg.encode(), "SVG"):
+        icon.addPixmap(pixmap)
+        icon.addPixmap(pixmap, QIcon.Mode.Selected)
+    return icon
+
+
 def _section_icons(sections: QListWidget, dark: bool) -> None:
     sections.setIconSize(QSize(19, 19))
-    stroke = "#b8d7ca" if dark else "#345e51"
     for row in range(sections.count()):
         item = sections.item(row)
-        path = SECTION_PATHS[item.text()]
-        svg = (
-            '<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 24 24">'
-            f'<path d="{path}" fill="none" stroke="{stroke}" stroke-width="1.8" '
-            'stroke-linecap="round" stroke-linejoin="round"/></svg>'
-        )
-        pixmap = QPixmap()
-        if pixmap.loadFromData(svg.encode(), "SVG"):
-            icon = QIcon(pixmap)
-            icon.addPixmap(pixmap, QIcon.Mode.Selected)
-            item.setIcon(icon)
+        item.setIcon(_section_icon(item.text(), dark))
 
 
 class ThemeManager(QObject):
@@ -335,6 +375,9 @@ class ThemeManager(QObject):
         sections = self.window.findChild(QListWidget, "sections")
         if sections is not None:
             _section_icons(sections, dark)
+            for shortcut in self.window.findChildren(QPushButton, "sideCommand"):
+                shortcut.setIcon(_section_icon(shortcut.text(), dark))
+                shortcut.setIconSize(QSize(19, 19))
         folder = Path(__file__).with_name("icons")
         if dark:
             folder /= "dark"

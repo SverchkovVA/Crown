@@ -359,6 +359,13 @@ def test_main_import_pipeline_matches_rules_in_worker_before_explicit_confirmati
     assert edit is not preview and not edit.isWindow()
     edit.reject()
     assert current() is preview
+    # При автоматическом подборе обе строки готовы. Выделение не снимает флажки.
+    assert "Будет создано: 2." in preview.summary.text()
+    assert preview.table.item(1, 0).checkState() == Qt.CheckState.Checked
+    preview.table.selectRow(1)
+    preview.exclude_button.click()
+    assert "Будет создано: 1." in preview.summary.text()
+    assert not session.ledger.operations()
     preview._validate()
     qtbot.waitUntil(lambda: window.journal_feedback.isVisible() and not window._busy, timeout=20000)
     assert len(session.ledger.operations()) == 1

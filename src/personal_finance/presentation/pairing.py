@@ -9,15 +9,18 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QPlainTextEdit,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from personal_finance.infrastructure.pairing.discovery import DiscoveryResponder
 from personal_finance.infrastructure.pairing.server import (
-    BookExchange, BookOffer, PairingPhase, PairingServer,
+    BookExchange,
+    BookOffer,
+    PairingPhase,
+    PairingServer,
 )
 from personal_finance.infrastructure.pairing.trusted_devices import TrustedDevices
 from personal_finance.infrastructure.pairing.windows_addresses import windows_lan_addresses
@@ -37,6 +40,7 @@ class PairingPane(QWidget):
         self.refresh_button = QPushButton("Обновить список")
         self.refresh_button.clicked.connect(self._refresh_interfaces)
         self.start_button = QPushButton("Показать QR-код")
+        self.start_button.setObjectName("primary")
         self.start_button.clicked.connect(self._start)
         self._legacy_qr = QCheckBox("QR для старой версии Android")
         self._legacy_qr.toggled.connect(self._show_invitation)
@@ -74,15 +78,26 @@ class PairingPane(QWidget):
         )
         intro.setWordWrap(True)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 16, 0, 0)
+        header = QHBoxLayout()
+        heading = QLabel("Подключение по локальной сети")
+        heading.setObjectName("sectionTitle")
+        heading.setWordWrap(True)
+        header.addWidget(heading, 1)
+        header.addWidget(self._connection_status)
+        layout.addLayout(header)
+        intro.setObjectName("muted")
         layout.addWidget(intro)
         interfaces = QHBoxLayout()
         interfaces.addWidget(self.interface, 1)
         interfaces.addWidget(self.refresh_button)
         layout.addLayout(interfaces)
         device_header = QHBoxLayout()
-        device_header.addWidget(QLabel("Доверенные телефоны"))
+        layout.addSpacing(8)
+        devices = QLabel("Доверенные телефоны")
+        devices.setObjectName("sectionTitle")
+        device_header.addWidget(devices)
         device_header.addStretch()
-        device_header.addWidget(self._connection_status)
         layout.addLayout(device_header)
         peers = QHBoxLayout()
         peers.addWidget(self.peer, 1)
@@ -143,14 +158,20 @@ class PairingPane(QWidget):
         choose_pending: Callable[[str, str, bool], None] | None = None,
     ) -> None:
         self._source_replica = source_replica
+        self._book_layout.addSpacing(10)
+        heading = QLabel("Обмен данными книги")
+        heading.setObjectName("sectionTitle")
+        self._book_layout.addWidget(heading)
         self._book_layout.addWidget(self._permission)
         self._permission.show()
         self._refresh_permission()
         button = QPushButton("Проверить состав книги")
         button.clicked.connect(action)
-        self._book_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+        transfers = QHBoxLayout()
+        transfers.addWidget(button)
+        self._book_layout.addLayout(transfers)
         self._copy_button.clicked.connect(copy_action)
-        self._book_layout.addWidget(self._copy_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        transfers.addWidget(self._copy_button)
         self._copy_button.show()
         if sync_action is not None:
             self._sync_button.clicked.connect(sync_action)
@@ -214,7 +235,8 @@ class PairingPane(QWidget):
     def _choose_pending(self, apply: Callable[[str, str, bool], None], remote: bool) -> None:
         row = self._pending_selector.currentData()
         if row is not None and row[1] is not None:
-            apply(*row[1], remote)
+            revision, other = row[1]
+            apply(revision, other, remote)
 
     def set_book_review(self, message: str) -> None:
         self._book_review.setText(message)
@@ -340,22 +362,33 @@ class PairingPane(QWidget):
         book = BookOffer(title, payload, lambda: self._registry.allows_book(peer, replica))
         self._open_connection(peer, book=book)
 
-    def offer_sync(self, family: bytes, payload: bytearray, replica: str, merge: Callable[[bytearray], str]) -> None:
+    def offer_sync(
+        self, family: bytes, payload: bytearray, replica: str, merge: Callable[[bytearray], str]
+    ) -> None:
         peer = self.peer.currentData()
         if not self.isVisible() or not isinstance(peer, str) or self._server is not None:
             payload[:] = bytes(len(payload))
             return
-        exchange = BookExchange(family, payload, lambda: self._registry.allows_book(peer, replica), merge)
+        exchange = BookExchange(
+            family, payload, lambda: self._registry.allows_book(peer, replica), merge
+        )
         self._open_connection(peer, exchange=exchange)
 
     def _open_connection(
-        self, known_peer: str | None, *, book: BookOffer | None = None,
+        self,
+        known_peer: str | None,
+        *,
+        book: BookOffer | None = None,
         receive_book: Callable[[str, bytearray], None] | None = None,
         exchange: BookExchange | None = None,
     ) -> None:
         address = self.interface.currentData()
         interface_index = self.interface.currentData(Qt.ItemDataRole.UserRole + 1)
-        if self._server is not None or not isinstance(address, str) or not isinstance(interface_index, int):
+        if (
+            self._server is not None
+            or not isinstance(address, str)
+            or not isinstance(interface_index, int)
+        ):
             if book is not None:
                 book.clear()
             if exchange is not None:
@@ -363,8 +396,13 @@ class PairingPane(QWidget):
             return
         try:
             self._server = PairingServer(
-                address, self._registry, known_peer=known_peer, book=book,
-                receive_book=receive_book, exchange=exchange, interface_index=interface_index,
+                address,
+                self._registry,
+                known_peer=known_peer,
+                book=book,
+                receive_book=receive_book,
+                exchange=exchange,
+                interface_index=interface_index,
             )
             if known_peer is None:
                 self._show_invitation()
@@ -383,8 +421,11 @@ class PairingPane(QWidget):
             try:
                 invitation = self._server.invitation
                 self._discovery = DiscoveryResponder(
-                    address, invitation.port, invitation.certificate_sha256,
-                    offers_copy=book is not None, interface_index=interface_index,
+                    address,
+                    invitation.port,
+                    invitation.certificate_sha256,
+                    offers_copy=book is not None,
+                    interface_index=interface_index,
                 )
             except OSError:
                 self._discovery = None
@@ -481,7 +522,8 @@ class PairingPane(QWidget):
                     "Откройте Crown на телефоне. На экране списка книг или входа "
                     "появится предложение принять копию. Если его нет, выберите "
                     "«Подключить компьютер» → «Получить копию». "
-                    f"Адрес для ручного ввода · {server.invitation.address}:{server.invitation.port}."
+                    "Адрес для ручного ввода · "
+                    f"{server.invitation.address}:{server.invitation.port}."
                 )
             if server.receive_book is not None:
                 hint = (
@@ -489,8 +531,10 @@ class PairingPane(QWidget):
                     f"Адрес · {server.invitation.address}:{server.invitation.port}."
                 )
             if server.exchange is not None:
-                hint = ("На телефоне откройте связанную книгу и нажмите «Синхронизировать». "
-                        f"Адрес · {server.invitation.address}:{server.invitation.port}.")
+                hint = (
+                    "На телефоне откройте связанную книгу и нажмите «Синхронизировать». "
+                    f"Адрес · {server.invitation.address}:{server.invitation.port}."
+                )
             self.status.setText(f"{hint} Осталось {left} с.")
         elif status.phase is PairingPhase.INCOMING:
             self._connection_status.setText("Копия ждёт подтверждения")
@@ -501,8 +545,10 @@ class PairingPane(QWidget):
             self._connection_status.setText("Передача данных")
             self.approve_button.hide()
             self.status.setText(
-                "Обмениваемся изменениями…" if server.exchange is not None
-                else "Получаем и сохраняем книгу…" if server.receive_book is not None
+                "Обмениваемся изменениями…"
+                if server.exchange is not None
+                else "Получаем и сохраняем книгу…"
+                if server.receive_book is not None
                 else f"Телефон получает и сохраняет книгу. Осталось {left} с."
             )
         elif status.phase is PairingPhase.VERIFY:
@@ -528,7 +574,8 @@ class PairingPane(QWidget):
                 PairingPhase.CANCELLED: "Подключение закрыто.",
                 PairingPhase.INTERRUPTED: (
                     "Сохранение не подтверждено. Проверьте список книг на телефоне."
-                    if server.book is not None else "Подключение прервано. Попробуйте ещё раз."
+                    if server.book is not None
+                    else "Подключение прервано. Попробуйте ещё раз."
                 ),
             }
             if status.phase is PairingPhase.EXPIRED:

@@ -192,6 +192,14 @@ def test_inline_book_entry_keeps_recovery_step_and_reopens_from_recent(
     assert isinstance(entry, CreateDialog) and not entry.isWindow()
     entry.path.setText(str(target))
     entry.name.setText("Новая проверочная книга")
+    if not restore:
+        assert not entry.password.isVisible()
+        entry.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+        assert entry.password.isVisible() and not target.exists()
+        entry.password.setText(PASSWORD)
+        window._navigate_history(-1)
+        assert entry.name.isVisible() and not entry.password.text()
+        entry.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
     entry.password.setText(PASSWORD)
     entry.confirm.setText(PASSWORD)
     if restore:
@@ -207,12 +215,19 @@ def test_inline_book_entry_keeps_recovery_step_and_reopens_from_recent(
     assert not window.navigation.isVisible()
     done = recovery.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
     assert not done.isEnabled()
+    assert not panel.back.isEnabled()
+    window._navigate_history(-1)
+    assert panel.stack.currentWidget().widget() is recovery
     qtbot.keyClick(recovery, Qt.Key.Key_Escape)
     assert panel.stack.currentWidget().widget() is recovery and not window.navigation.isVisible()
     code = recovery.findChild(QPlainTextEdit).toPlainText()
     recovery.findChild(QCheckBox).setChecked(True)
     done.click()
     assert window.navigation.isVisible() and panel.stack.count() == 0
+    assert window.tour.isVisible() == (not restore)
+    if not restore:
+        window.tour.skip.click()
+        assert not window.tour.isVisible() and window.pages.currentIndex() == 0
 
     window.lock_book()
     window.recent_books_list.setCurrentRow(0)

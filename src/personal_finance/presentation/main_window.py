@@ -161,6 +161,7 @@ from personal_finance.infrastructure.ocr.images import load_clipboard_image
 from personal_finance.infrastructure.ocr_preferences import LocalOcrPreferences
 from personal_finance.infrastructure.payment_reminder_preferences import PaymentReminderPreferences
 from personal_finance.infrastructure.recent_books import LocalRecentBooks
+from personal_finance.presentation import book_navigation
 from personal_finance.presentation.account_position import (
     AccountPositionDialog,
     AccountPositionOptions,
@@ -179,6 +180,14 @@ from personal_finance.presentation.backup_contents import BackupContentsDialog
 from personal_finance.presentation.balance_forecast import BalanceForecastDialog
 from personal_finance.presentation.bonus_export import BonusExportOptions, BonusExportPreview
 from personal_finance.presentation.bonuses import BonusesDialog, BonusSeed
+from personal_finance.presentation.book_navigation import (
+    GROUP,
+    TITLES,
+    BookTour,
+    Sections,
+    SidebarPreferences,
+    related_tabs,
+)
 from personal_finance.presentation.budget import BudgetDialog, BudgetOptions
 from personal_finance.presentation.calendar_reminders import CalendarReminders
 from personal_finance.presentation.calendar_storage import CalendarStorage
@@ -314,6 +323,7 @@ class MainWindow(QMainWindow):
         market_quote_access: BookQuoteAccess | None = None,
         idle_lock_settings: QSettings | None = None,
         onboarding_settings: QSettings | None = None,
+        navigation_settings: QSettings | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("Личные финансы")
@@ -321,6 +331,11 @@ class MainWindow(QMainWindow):
         self.resize(1160, 760)
         self.setMinimumSize(920, 620)
         self._themes = ThemeManager(self)
+        self._navigation_settings = (
+            navigation_settings
+            if navigation_settings is not None
+            else book_navigation.navigation_store()
+        )
         self._history = NavigationHistory(
             self._valid_location, self._activate_location, self._update_navigation
         )
@@ -1944,8 +1959,11 @@ class MainWindow(QMainWindow):
         )
         self.bonuses_button = self._action_button(self.bonuses_action)
         self.bonuses_button.setObjectName("primary")
-        layout.addWidget(self.bonuses_button)
-        layout.addWidget(self._action_button(self.bonus_export_action))
+        actions = QHBoxLayout()
+        actions.addWidget(self.bonuses_button)
+        actions.addWidget(self._action_button(self.bonus_export_action))
+        actions.addStretch()
+        layout.addLayout(actions)
         layout.addStretch()
         return page
 
@@ -1986,6 +2004,16 @@ class MainWindow(QMainWindow):
             heading = label(title, "sectionTitle")
             column.addWidget(heading)
             for action in actions:
+                if action in (self.investment_preview_action, self.analysis_package_action):
+                    column.addSpacing(12)
+                    column.addWidget(
+                        label(
+                            "Сбережения и инвестиции"
+                            if action is self.investment_preview_action
+                            else "Выгрузка",
+                            "sectionTitle",
+                        )
+                    )
                 widget = self._action_button(action)
                 widget.setObjectName("reportCommand")
                 self.report_buttons.append(widget)
@@ -1999,21 +2027,47 @@ class MainWindow(QMainWindow):
     def _settings(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 4, 0, 0)
         self.settings_tabs = QTabWidget()
+        self.settings_tabs.setObjectName("preferences")
+
+        def tab(content: QWidget, title: str) -> None:
+            viewport = QScrollArea()
+            viewport.setFrameShape(QFrame.Shape.NoFrame)
+            viewport.setWidgetResizable(True)
+            viewport.setWidget(content)
+            self.settings_tabs.addTab(viewport, title)
+
+        appearance = QWidget()
+        appearance_layout = QVBoxLayout(appearance)
+        appearance_layout.setContentsMargins(0, 16, 0, 0)
+        theme = QHBoxLayout()
+        theme.addWidget(label("Тема оформления", "sectionTitle"))
+        theme.addStretch()
+        theme.addWidget(self._themes.selector())
+        appearance_layout.addLayout(theme)
+        appearance_layout.addSpacing(8)
+        self.sidebar_prefs = SidebarPreferences(self.navigation, self._navigation_settings)
+        appearance_layout.addWidget(self.sidebar_prefs)
+        appearance_layout.addStretch()
+        tab(appearance, "Вид и меню")
+        tab(self._security(), "Защита и копии")
         recognition = QWidget()
         settings = QVBoxLayout(recognition)
+        settings.setContentsMargins(0, 16, 0, 0)
+        settings.addWidget(label("Распознавание и переводы", "sectionTitle"))
         settings.addWidget(
-            label("Валюта, год, подтверждения распознавания и участники своих переводов.")
+            label(
+                "Задайте валюту, год и способ проверки снимков. "
+                "Добавьте отправителей, чьи переводы не считаются доходом.",
+                "muted",
+            )
         )
-        settings.addWidget(self._action_button(self.ocr_settings_action))
+        settings.addWidget(
+            self._action_button(self.ocr_settings_action), alignment=Qt.AlignmentFlag.AlignLeft
+        )
         settings.addStretch()
-        self.settings_tabs.addTab(recognition, "Распознавание и переводы")
-        self.settings_tabs.addTab(self._security(), "Защита и копии")
-        appearance = QWidget()
-        appearance_layout = QFormLayout(appearance)
-        appearance_layout.addRow("Тема оформления", self._themes.selector())
-        appearance_layout.addRow(label("Выбор сохраняется на этом ПК и не меняет книгу.", "muted"))
-        self.settings_tabs.addTab(appearance, "Оформление")
+        tab(recognition, "Распознавание")
         self.pairing_pane = PairingPane()
         self.pairing_pane.add_book_review(
             self._inspect_book_transfer,
@@ -2024,15 +2078,16 @@ class MainWindow(QMainWindow):
             self._view_pending_sync,
             self._choose_pending_sync,
         )
-        self.settings_tabs.addTab(self.pairing_pane, "Подключить телефон")
+        tab(self.pairing_pane, "Телефон")
         layout.addWidget(self.settings_tabs, 1)
-        guide = self._first_steps(lambda: guide.hide())
-        guide.hide()
-        layout.addWidget(guide)
-        layout.addWidget(button("Первые шаги", guide.show), alignment=Qt.AlignmentFlag.AlignLeft)
+        footer = QHBoxLayout()
+        self.replay = button("Пройти обучение", lambda: self.tour.start(8))
+        footer.addWidget(self.replay)
+        footer.addStretch()
         self.close_book_button = button("Закрыть книгу", self.lock_book)
         self.close_book_button.setObjectName("closeBook")
-        layout.addWidget(self.close_book_button)
+        footer.addWidget(self.close_book_button)
+        layout.addLayout(footer)
         return page
 
     @Slot()
@@ -2258,23 +2313,25 @@ class MainWindow(QMainWindow):
         self.book_title = label("", "brand")
         self.book_title.setContentsMargins(12, 0, 8, 8)
         side.addWidget(self.book_title)
-        self.navigation = QListWidget()
-        self.navigation.addItems(
-            [
-                "Операции",
-                "Бонусы",
-                "Отчёты",
-                "Счета",
-                "Теги и фильтры",
-                "Категории",
-                "Периоды",
-                "Правила категорий",
-                "Настройки",
-            ]
-        )
-        self.navigation.setObjectName("sections")
-        self.navigation.setAccessibleName("Разделы книги")
+        self.navigation = Sections()
         side.addWidget(self.navigation, 1)
+        self.all_sections = QPushButton("Все разделы")
+        self.all_sections.setObjectName("sideCommand")
+        menu = QMenu(self.all_sections)
+        for key in (0, 3, 2, 6, 5, 7, 1, 4, 8):
+            if key in (5, 8):
+                menu.addSeparator()
+            menu.addAction(TITLES[key]).triggered.connect(
+                lambda checked=False, k=key: self.navigation.go(k)
+            )
+        menu.addAction("Настроить панель…").triggered.connect(lambda: self._open_settings(0))
+        self.all_sections.setMenu(menu)
+        side.addWidget(self.all_sections)
+        self.phone_shortcut = button("Телефон", lambda: self._open_settings(3))
+        self.phone_shortcut.setAccessibleName("Телефон · подключение и синхронизация")
+        self.phone_shortcut.setToolTip("Подключить телефон или синхронизировать книгу")
+        self.phone_shortcut.setObjectName("sideCommand")
+        side.addWidget(self.phone_shortcut)
         local_status = label("Книга зашифрована", "muted")
         local_status.setContentsMargins(12, 4, 0, 4)
         side.addWidget(local_status)
@@ -2348,6 +2405,15 @@ class MainWindow(QMainWindow):
         self.rule_page.historyRequested.connect(
             lambda: self.rule_action("history", panel=self._rule_forms)
         )
+        for table in (
+            self.rule_page.table,
+            self.period_page.table,
+            self.organization_page.tag_table,
+            self.organization_page.filter_table,
+        ):
+            self._style_register(table)
+        self.rule_page.add.setObjectName("primary")
+        self.organization_page.add_tag.setObjectName("primary")
         for section in (
             journal_page,
             bonus_page,
@@ -2363,6 +2429,16 @@ class MainWindow(QMainWindow):
         for index in range(self.pages.count()):
             panel = self._panel_for_section(index)
             assert panel is not None
+            if index in GROUP:
+                scroll = panel.page
+                assert isinstance(scroll, QScrollArea)
+                group_page = scroll.widget()
+                assert group_page is not None
+                inner = group_page.layout()
+                assert isinstance(inner, QVBoxLayout)
+                inner.setContentsMargins(0, 4, 0, 0)
+                inner.setSpacing(10)
+                inner.insertWidget(0, related_tabs(index, self.navigation.go))
             panel.header_managed = True
             panel.base_title = self.navigation.item(index).text()
             panel.heading.setText(panel.base_title)
@@ -2379,8 +2455,11 @@ class MainWindow(QMainWindow):
             if owner_layout is not None:
                 owner_layout.removeWidget(panel.header)
             self.workspace_header.addWidget(panel.header)
+        self.navigation.arrange(self.sidebar_prefs.order, self.sidebar_prefs.pinned)
         self.navigation.currentRowChanged.connect(self._section_changed)
-        self.navigation.setCurrentRow(0)
+        self.tour = BookTour(self._tour_step)
+        content.addWidget(self.tour)
+        self._section_changed(self.navigation.currentRow())
         content.addWidget(self.pages, 1)
         body.addWidget(sidebar)
         body.addLayout(content, 1)
@@ -2409,6 +2488,8 @@ class MainWindow(QMainWindow):
         return wrapper, panel
 
     def _clear_action_panels(self) -> None:
+        self.tour.hide()
+        self.settings_tabs.setCurrentIndex(0)
         self._history.moving = True
         for panel in self._action_panels:
             panel.clear()
@@ -2423,17 +2504,37 @@ class MainWindow(QMainWindow):
         wrapper = self.pages.widget(section)
         return next((p for p in self._action_panels if p.parentWidget() is wrapper), None)
 
-    def _section_changed(self, section: int) -> None:
+    def _open_settings(self, tab: int) -> None:
+        self.tour.hide()
+        self.settings_tabs.setCurrentIndex(tab)
+        self.navigation.go(8)
+        self._update_navigation()
+        if self._settings_forms._position >= 0:
+            self._settings_forms.show_location(None)
+
+    def _tour_step(self, section: int) -> None:
+        if section == 8 and not self.tour.isHidden():
+            self.settings_tabs.setCurrentIndex(1)
+        self.navigation.go(section)
+        self._update_navigation()
+
+    def _section_changed(self, row: int) -> None:
+        if row < 0:
+            return
+        section = self.navigation.section(row)
+        if not self.tour.isHidden() and self.tour.STEPS[self.tour.step][0] != section:
+            self.tour.hide()
         self.pages.setCurrentIndex(section)
+        self.navigation.mark_group(section)
         if hasattr(self, "workspace_header"):
             self.workspace_header.setCurrentIndex(section)
         self._record_section()
 
     def _record_section(self) -> None:
-        if self.session is None:
+        if self.session is None or not self.tour.isHidden():
             self._update_navigation()
             return
-        section = self.navigation.currentRow()
+        section = self.pages.currentIndex()
         panel = self._panel_for_section(section)
         view = None
         if panel is not None and panel._position >= 0:
@@ -2444,6 +2545,8 @@ class MainWindow(QMainWindow):
     def _record_location(self, panel: InlineForms, view: object) -> None:
         if panel.clearing or self._history.moving:
             return
+        if view is not None and hasattr(self, "tour"):
+            self.tour.hide()
         if panel is getattr(self, "_welcome_forms", None):
             section = -1
         else:
@@ -2476,7 +2579,7 @@ class MainWindow(QMainWindow):
 
     def _activate_location(self, location: Location) -> None:
         if location.section >= 0:
-            self.navigation.setCurrentRow(location.section)
+            self.navigation.go(location.section)
         panel = self._panel_for_section(location.section)
         if panel is not None:
             panel.show_location(living_view(location))
@@ -2484,16 +2587,33 @@ class MainWindow(QMainWindow):
     def _update_navigation(self) -> None:
         if not hasattr(self, "_action_panels"):
             return
-        enabled = not getattr(self, "_busy", False)
+        pending_code = self.session is not None and self.root_stack.currentIndex() == 0
+        enabled = not getattr(self, "_busy", False) and not pending_code
         for panel in self._action_panels:
-            panel.back.setEnabled(enabled and self._history.target(-1) is not None)
-            panel.forward.setEnabled(enabled and self._history.target(1) is not None)
+            touring = hasattr(self, "tour") and not self.tour.isHidden()
+            panel.back.setEnabled(enabled and (touring or self._history.target(-1) is not None))
+            panel.forward.setEnabled(enabled and (touring or self._history.target(1) is not None))
             if not panel.header_managed:
                 panel.header.setVisible(self.session is not None or panel.stack.count() > 0)
 
     def _navigate_history(self, direction: int) -> None:
-        if not self._busy:
-            self._history.move(direction)
+        if self._busy or (self.session is not None and self.root_stack.currentIndex() == 0):
+            return
+        if not self.tour.isHidden():
+            if direction < 0 and self.tour.step == 0:
+                self.tour.finish()
+            else:
+                (self.tour.previous if direction < 0 else self.tour.advance).click()
+            return
+        if self.root_stack.currentIndex() == 0 and direction < 0:
+            scroll = self._welcome_forms.stack.currentWidget()
+            if (
+                isinstance(scroll, QScrollArea)
+                and isinstance(form := scroll.widget(), CreateDialog)
+                and form.previous_step()
+            ):
+                return
+        self._history.move(direction)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         owned = isinstance(watched, QWidget) and (watched is self or self.isAncestorOf(watched))
@@ -2545,7 +2665,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 20, 0, 0)
         row = QHBoxLayout()
-        row.addWidget(label("Банки, наличные и ваши счета", "muted"), 1)
+        row.addWidget(label("Банки и наличные", "sectionTitle"), 1)
         row.addWidget(button("Добавить банк", lambda: self.add_bank(panel=self._account_forms)))
         row.addWidget(
             button(
@@ -3169,7 +3289,7 @@ class MainWindow(QMainWindow):
 
     def _import_complete(self, result: ImportResult, *, panel: InlineForms | None = None) -> None:
         self.refresh()
-        self.navigation.setCurrentRow(0)
+        self.navigation.go(0)
         self._panel_notice(
             panel,
             "Импорт подтверждён",
@@ -3628,6 +3748,8 @@ class MainWindow(QMainWindow):
         )
         layout.addLayout(row)
         self.category_tree = QTreeWidget()
+        self.category_tree.setObjectName("catalog")
+        self.category_tree.setAlternatingRowColors(True)
         self.category_tree.setHeaderLabels(["Категория", "Тип"])
         self.category_tree.header().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self.category_tree, 1)
@@ -3637,7 +3759,10 @@ class MainWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 20, 0, 0)
-        layout.addWidget(button("Сменить парольную фразу…", self.change_book_password))
+        password_row = QHBoxLayout()
+        password_row.addWidget(label("Доступ к книге", "sectionTitle"), 1)
+        password_row.addWidget(button("Сменить парольную фразу…", self.change_book_password))
+        layout.addLayout(password_row)
         self.idle_lock_combo = QComboBox()
         self.idle_lock_combo.setAccessibleName("Закрывать книгу после бездействия")
         self.idle_lock_combo.setToolTip("При закрытии книги незаписанные формы закрываются.")
@@ -3657,7 +3782,7 @@ class MainWindow(QMainWindow):
         locking.addRow("Закрывать книгу после бездействия", self.idle_lock_combo)
         layout.addLayout(locking)
         layout.addSpacing(14)
-        layout.addWidget(label("Резервные копии и проверка", "brand"))
+        layout.addWidget(label("Резервные копии и проверка", "sectionTitle"))
         layout.addWidget(
             label(
                 "Копия имеет собственную парольную фразу. Для восстановления "
@@ -3699,6 +3824,10 @@ class MainWindow(QMainWindow):
         backup_actions.setColumnStretch(0, 1)
         backup_actions.setColumnStretch(1, 1)
         layout.addLayout(backup_actions)
+        self.backup_status = label(self.last_backup, "muted")
+        layout.addWidget(self.backup_status)
+        layout.addSpacing(12)
+        layout.addWidget(label("На этом компьютере", "sectionTitle"))
         self.remember_book_check = QCheckBox("Показывать эту книгу в недавних на этом компьютере")
         self.remember_book_check.setToolTip(
             "Сохраняются название и путь. Пароль и код восстановления не сохраняются. "
@@ -3711,8 +3840,6 @@ class MainWindow(QMainWindow):
         directory_row.addWidget(self.book_directory_label, 1)
         directory_row.addWidget(button("Изменить папку…", self._choose_book_directory))
         layout.addLayout(directory_row)
-        self.backup_status = label(self.last_backup, "muted")
-        layout.addWidget(self.backup_status)
         layout.addStretch()
         return page
 
@@ -3850,7 +3977,7 @@ class MainWindow(QMainWindow):
         self.last_backup = "Резервная копия ещё не создана в этом сеансе"
         self.book_title.setText(session.name)
         self.refresh()
-        self.navigation.setCurrentRow(0)
+        self.navigation.go(0)
         self.root_stack.setCurrentIndex(1 if show_workspace else 0)
         self._restart_idle_lock()
         self._record_section()
@@ -3858,19 +3985,24 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Работает без интернета · Книга открыта")
         self._calendar_reminders.refresh()
 
-    def _created(self, result: tuple[VaultSession, str], *, inline: bool = False) -> None:
+    def _created(
+        self, result: tuple[VaultSession, str], *, inline: bool = False, new_book: bool = False
+    ) -> None:
         session, recovery = result
-        self.activate_session(session, show_workspace=not inline)
-        dialog = RecoveryDialog(recovery, self)
-        if not inline:
-            present_form(dialog, None)
-            return
+        self.activate_session(session, show_workspace=False)
+        dialog = RecoveryDialog(recovery, self, new_book=new_book)
 
         def completed(code: int) -> None:
             if code == QDialog.DialogCode.Accepted and self.session is session:
                 self.root_stack.setCurrentIndex(1)
+                self._history.reset()
+                self._record_section()
+                if new_book:
+                    self.tour.start(0)
+            elif self.session is session:
+                self.lock_book()
 
-        present_form(dialog, self._welcome_forms, completed)
+        present_form(dialog, self._welcome_forms if inline else None, completed)
 
     def _book_directory(self) -> Path:
         return self._recent_books.book_directory() or library_directory()
@@ -3909,7 +4041,7 @@ class MainWindow(QMainWindow):
             self._panel_job(
                 panel,
                 create,
-                lambda result: self._created(result, inline=panel is not None),
+                lambda result: self._created(result, inline=panel is not None, new_book=True),
                 "Создание защищённой книги…",
             )
 

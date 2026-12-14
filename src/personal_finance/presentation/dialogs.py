@@ -53,21 +53,29 @@ class CreateDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(
-            "Получить копию с телефона" if receiving else (
-                "Восстановить книгу" if restoring else "Создать финансовую книгу"
-            )
+            "Получить копию с телефона"
+            if receiving
+            else ("Восстановить книгу" if restoring else "Создать финансовую книгу")
         )
         self._restoring = restoring or receiving
         self.setMinimumWidth(580)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(14)
+        self._step = QLabel()
+        self._step.setObjectName("sectionTitle")
+        self._step.setVisible(not self._restoring)
+        layout.addWidget(self._step)
         introduction = QLabel(
             "Копия будет восстановлена в новую папку. Исходные книги сохранятся."
             if restoring or receiving
             else "Название и справочники хранятся в зашифрованной базе на этом устройстве."
         )
         introduction.setWordWrap(True)
+        self._intro = introduction
         layout.addWidget(introduction)
         form = QFormLayout()
+        self._fields = form
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         self.name = QLineEdit("Личные финансы")
         if not self._restoring:
@@ -89,12 +97,17 @@ class CreateDialog(QDialog):
         self.password.setPlaceholderText("Введите парольную фразу")
         self.confirm = QLineEdit()
         self.confirm.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow("Новая парольная фраза" if self._restoring else "Парольная фраза", self.password)
+        form.addRow(
+            "Новая парольная фраза" if self._restoring else "Парольная фраза", self.password
+        )
         form.addRow("Повторите фразу", self.confirm)
         layout.addLayout(form)
         note = QLabel("Сохраните пароль отдельно. После создания будет показан код восстановления.")
         note.setWordWrap(True)
+        self._note = note
+        note.setObjectName("muted")
         layout.addWidget(note)
+        layout.addStretch()
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -102,9 +115,44 @@ class CreateDialog(QDialog):
             "Продолжить" if receiving else ("Восстановить" if restoring else "Создать книгу")
         )
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
+        self._continue = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if not self._restoring:
+            self._previous = buttons.addButton("Назад", QDialogButtonBox.ButtonRole.ActionRole)
+            self._previous.clicked.connect(lambda: self._show_step(False))
+            self._show_step(False)
         buttons.accepted.connect(self._validate)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _show_step(self, access: bool) -> None:
+        self._access = access
+        self._step.setText(
+            "Шаг 2 из 3 · Защита книги" if access else "Шаг 1 из 3 · Название и папка"
+        )
+        self._intro.setText(
+            "Парольная фраза понадобится для открытия книги. Выберите уникальную фразу."
+            if access
+            else "Для книги будет создана отдельная папка. Вы можете изменить её расположение."
+        )
+        self._fields.setRowVisible(self.name, not access)
+        self._fields.setRowVisible(1, not access)
+        for field in (self.password, self.confirm):
+            self._fields.setRowVisible(field, access)
+        self._previous.setVisible(access)
+        self._continue.setText("Создать книгу" if access else "Далее")
+        self._note.setVisible(access)
+        if not access:
+            self.password.clear()
+            self.confirm.clear()
+        if panel := containing_panel(self):
+            panel.message("")
+        (self.password if access else self.name).setFocus()
+
+    def previous_step(self) -> bool:
+        if self._restoring or not self._access:
+            return False
+        self._show_step(False)
+        return True
 
     def _choose_parent(self) -> None:
         parent = Path(self.path.text()).parent
@@ -118,11 +166,16 @@ class CreateDialog(QDialog):
         try:
             if not self._restoring:
                 validate_name(self.name.text())
+            if not self.path.text().strip() or Path(self.path.text()).exists():
+                if not self._restoring and self._access:
+                    self._show_step(False)
+                raise ValidationError("Укажите новое имя папки книги.")
+            if not self._restoring and not self._access:
+                self._show_step(True)
+                return
             validate_password(self.password.text())
             if self.password.text() != self.confirm.text():
                 raise ValidationError("Парольные фразы не совпадают.")
-            if not self.path.text().strip() or Path(self.path.text()).exists():
-                raise ValidationError("Укажите новое имя папки книги.")
         except ValidationError as exc:
             form_warning(self, "Проверьте ввод", str(exc))
             return
@@ -278,11 +331,15 @@ class ChangePasswordDialog(QDialog):
 
 
 class RecoveryDialog(QDialog):
-    def __init__(self, code: str, parent: QWidget | None = None) -> None:
+    def __init__(self, code: str, parent: QWidget | None = None, *, new_book: bool = False) -> None:
         super().__init__(parent)
         self.setWindowTitle("Сохраните код восстановления")
         self.setMinimumWidth(620)
         layout = QVBoxLayout(self)
+        if new_book:
+            step = QLabel("Шаг 3 из 3 · Код восстановления")
+            step.setObjectName("sectionTitle")
+            layout.addWidget(step)
         text = QLabel(
             "Этот код открывает книгу при потере пароля. "
             "Храните его отдельно от компьютера и не передавайте другим людям."
@@ -299,6 +356,7 @@ class RecoveryDialog(QDialog):
         layout.addWidget(field)
         saved = QCheckBox("Я сохранил код отдельно от книги")
         layout.addWidget(saved)
+        layout.addStretch()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
         ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
         ok.setText("Готово")

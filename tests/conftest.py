@@ -56,3 +56,16 @@ def isolated_theme_preferences(tmp_path, monkeypatch):
         "default_theme_settings",
         lambda: QSettings(str(tmp_path / "appearance.ini"), QSettings.Format.IniFormat),
     )
+
+
+@pytest.fixture(autouse=True)
+def isolated_sidebar(tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+
+    from personal_finance.presentation import book_navigation
+
+    monkeypatch.setattr(
+        book_navigation,
+        "navigation_store",
+        lambda: QSettings(str(tmp_path / "sidebar.ini"), QSettings.Format.IniFormat),
+    )

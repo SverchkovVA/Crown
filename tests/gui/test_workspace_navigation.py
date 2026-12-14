@@ -65,10 +65,10 @@ def test_left_navigation_order_and_security_inside_last_settings(qtbot, session)
     window.navigation.setCurrentRow(8)
     assert window.settings_tabs.isVisible() and window.close_book_button.isVisible()
     assert [window.settings_tabs.tabText(i) for i in range(window.settings_tabs.count())] == [
-        "Распознавание и переводы",
+        "Вид и меню",
         "Защита и копии",
-        "Оформление",
-        "Подключить телефон",
+        "Распознавание",
+        "Телефон",
     ]
     window.settings_tabs.setCurrentIndex(1)
     assert window.backup_status.isVisible()
