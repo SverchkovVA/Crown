@@ -30,16 +30,16 @@
 Так выглядит журнал в Windows и на телефоне. Нажмите на снимок, чтобы рассмотреть детали. Все данные вымышлены.
 
 <p align="center">
-  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/windows-operations.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/windows-operations.png" alt="Журнал Crown: в учебной книге видны даты, счета, категории и суммы операций" width="614"></a>
-  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/android-operations.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/android-operations.png" alt="Операции за месяц и остаток в Crown для Android" width="175"></a>
+  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/windows-operations.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/windows-operations.png" alt="Журнал Crown: в учебной книге видны даты, счета, категории и суммы операций" width="614"></a>
+  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/android-operations.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/android-operations.png" alt="Операции за месяц и остаток в Crown для Android" width="175"></a>
 </p>
 
 <details>
 <summary>Android · отчёты и тёмная тема с увеличенным шрифтом</summary>
 
 <p align="center">
-  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/android-reports.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/android-reports.png" alt="Сводка и расходы по категориям за месяц" width="247"></a>
-  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/android-dark.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/android-dark.png" alt="Журнал в тёмной теме со шрифтом 130%" width="247"></a>
+  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/android-reports.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/android-reports.png" alt="Сводка и расходы по категориям за месяц" width="247"></a>
+  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/android-dark.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/android-dark.png" alt="Журнал в тёмной теме со шрифтом 130%" width="247"></a>
 </p>
 
 </details>
@@ -47,7 +47,27 @@
 <details>
 <summary>Windows · график доходов и расходов по месяцам</summary>
 
-[![Отчёт Crown с доходами и расходами учебной книги за четыре месяца](https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/windows-report.png)](https://raw.githubusercontent.com/SverchkovVA/Crown/977e8879785d31614362c9500883ecd0ab08151c/windows-report.png)
+[![Отчёт Crown с доходами и расходами учебной книги за четыре месяца](https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/windows-report.png)](https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/windows-report.png)
+
+</details>
+
+<details>
+<summary>Настройки · порядок разделов и быстрый доступ</summary>
+
+<p align="center">
+  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/windows-settings.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/windows-settings.png" alt="Выбор и порядок пунктов боковой панели в Windows" width="596"></a>
+  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/android-settings.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/android-settings.png" alt="Интерфейс, обмен, книга и защита в настройках Android" width="186"></a>
+</p>
+
+</details>
+
+<details>
+<summary>Первые шаги · обучение внутри книги</summary>
+
+<p align="center">
+  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/windows-tour.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/windows-tour.png" alt="Подсказка про счета и начальный остаток в Windows" width="596"></a>
+  <a href="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/android-tour.png"><img src="https://raw.githubusercontent.com/SverchkovVA/Crown/05b209cda356e47114448abd7c95456916bac5ff/android-tour.png" alt="Первый шаг обучения в Android с кнопкой пропуска" width="186"></a>
+</p>
 
 </details>
 
@@ -82,18 +102,22 @@
 
 Откройте скачанный `Crown-Android.apk` на телефоне. APK также лежит в корне репозитория.
 
-> **Публичная предварительная версия.** Windows `0.2.0.dev150` · Android `0.1.0-dev49-lan`. Программа для Windows поставляется без цифровой подписи, APK подписан отладочным ключом.
+> **Публичная предварительная версия.** Windows `0.2.0.dev151` · Android `0.1.0-dev50-lan`. Программа для Windows поставляется без цифровой подписи, APK подписан отладочным ключом.
 
 ## Первый запуск
 
-1. Создайте финансовую книгу и задайте пароль.
-2. Добавьте счёт. В Windows выберите «Счета» → «Начальный остаток», чтобы записать сумму на дату начала учёта.
-3. Запишите первый доход или расход. Для движения денег между своими счетами выберите «Перевод».
+1. Дайте книге название. В Windows проверьте, где будет создана её папка.
+2. Задайте парольную фразу и введите её повторно.
+3. Сохраните код восстановления отдельно от книги и подтвердите сохранение.
+
+**Как начать вести учёт.** После создания книги Crown покажет пять подсказок. Можно нажать «Пропустить» и позже выбрать «Настройки → Пройти обучение». Добавьте первый счёт, укажите начальный остаток и запишите доход или расход. Для движения между своими счетами выберите «Перевод».
+
+**Как настроить меню.** В Windows откройте «Настройки → Вид и меню», на телефоне — «Настройки → Нижняя панель». Отметьте нужные разделы и поменяйте их порядок стрелками. Скрытые разделы остаются доступны через «Все разделы» в Windows и через настройки на телефоне. В «Категориях» собраны правила, теги и бонусы.
 
 <details>
 <summary>Перенести книгу с Windows на Android</summary>
 
-1. Подключите оба устройства к одной локальной сети. В Windows откройте нужную книгу и нажмите **«Подключить телефон»**.
+1. Подключите оба устройства к одной локальной сети. В Windows откройте нужную книгу и выберите **«Телефон» → «Показать QR-код»**.
 2. Отсканируйте QR-код камерой телефона, откройте Crown и подтвердите совпадающий код на обоих устройствах.
 3. Разрешите телефону доступ к книге и нажмите **«Отправить копию на телефон»**. Если в книге есть разделы вне формата переноса, Windows покажет список исключений перед отправкой.
 4. На телефоне примите копию на экране выбора книги и задайте для неё пароль.
