@@ -37,12 +37,19 @@ def decode_choices(data: bytes | bytearray) -> tuple[bytes | bytearray, dict[str
     decisions: dict[str, SyncChoice] = {}
     view = memoryview(data)
     for offset in range(end, end + count * 64, 64):
-        ids = tuple(UUID(bytes=bytes(view[pos:pos + 16])) for pos in range(offset, offset + 64, 16))
+        ids = tuple(
+            UUID(bytes=bytes(view[pos : pos + 16])) for pos in range(offset, offset + 64, 16)
+        )
         revision, entity, first, second = map(str, ids)
-        if any(not identifier.int for identifier in ids) or first >= second or revision in (first, second) or revision in decisions:
+        if (
+            any(not identifier.int for identifier in ids)
+            or first >= second
+            or revision in (first, second)
+            or revision in decisions
+        ):
             raise ValidationError("В пакете найдено некорректное решение конфликта.")
         decisions[revision] = SyncChoice(revision, entity, first, second)
-    return data[end + count * 64:], decisions
+    return data[end + count * 64 :], decisions
 
 
 def encode_choices(data: bytearray, decisions: dict[str, SyncChoice]) -> bytearray:
@@ -65,8 +72,10 @@ def read_choices(connection: Connection) -> dict[str, SyncChoice]:
     ).first():
         return {}
     return {
-        row[0]: SyncChoice(*row)
-        for row in connection.exec_driver_sql("SELECT revision,entity,first_parent,second_parent FROM lan_sync_choices")
+        row.revision: SyncChoice(row.revision, row.entity, row.first_parent, row.second_parent)
+        for row in connection.exec_driver_sql(
+            "SELECT revision,entity,first_parent,second_parent FROM lan_sync_choices"
+        )
     }
 
 

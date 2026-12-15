@@ -1,6 +1,7 @@
 """Проверка состава открытой книги перед первым переносом между платформами."""
 
 from sqlalchemy import Connection, text
+from sqlalchemy.engine import ScalarResult
 
 from personal_finance.application.vault import VaultSession
 from personal_finance.domain.errors import ValidationError
@@ -50,24 +51,23 @@ _SECTIONS = {
 
 
 def inspect_book_transfer(connection: Connection) -> tuple[int, int, set[str]] | None:
-    tables = connection.execute(
+    tables: ScalarResult[str] = connection.execute(
         text("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
     ).scalars()
     names = tuple(name for name in tables if not name.startswith("sqlite_"))
     if "operation_revisions" not in names:
         return None
 
-    operations, changes = connection.execute(
+    counts = connection.execute(
         text(
-            "SELECT count(DISTINCT version.entity_id), count(*) "
+            "SELECT count(DISTINCT version.entity_id) AS operations, count(*) AS changes "
             "FROM operation_revisions AS operation "
             "JOIN entity_revisions AS version ON version.id = operation.revision_id"
         )
     ).one()
     sections = set()
     if connection.exec_driver_sql(
-        "SELECT 1 FROM account_revisions "
-        "WHERE currency NOT IN ('RUB','USD','EUR','CNY') LIMIT 1"
+        "SELECT 1 FROM account_revisions WHERE currency NOT IN ('RUB','USD','EUR','CNY') LIMIT 1"
     ).first():
         sections.add("Валюты вне базового набора")
     quote = connection.dialect.identifier_preparer.quote_identifier
@@ -81,7 +81,7 @@ def inspect_book_transfer(connection: Connection) -> tuple[int, int, set[str]] |
             )
             sections.add(section)
 
-    return operations, changes, sections
+    return counts.operations, counts.changes, sections
 
 
 def book_transfer_exclusions(session: VaultSession) -> frozenset[str]:

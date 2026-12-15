@@ -11,12 +11,12 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from personal_finance.application.book_transfer import (
+    _ANDROID_ACCOUNT_KINDS,
+    _CURRENCIES,
+    FEE_SIGNATURE,
     MAX_BYTES,
     MAX_ROWS,
     SIGNATURE,
-    FEE_SIGNATURE,
-    _ANDROID_ACCOUNT_KINDS,
-    _CURRENCIES,
 )
 from personal_finance.application.sync_choices import SyncChoice
 from personal_finance.application.vault import VaultSession, create_vault
@@ -53,7 +53,9 @@ class BookCopy:
 class _Reader:
     def __init__(self, data: bytes | bytearray) -> None:
         self.with_fees = data.startswith(FEE_SIGNATURE)
-        if not len(SIGNATURE) <= len(data) <= MAX_BYTES or not (self.with_fees or data.startswith(SIGNATURE)):
+        if not len(SIGNATURE) <= len(data) <= MAX_BYTES or not (
+            self.with_fees or data.startswith(SIGNATURE)
+        ):
             raise ValidationError("Формат или размер пакета книги недопустим.")
         self.data = memoryview(data)
         self.position = len(SIGNATURE)
@@ -67,7 +69,7 @@ class _Reader:
             raise ValidationError("Пакет книги прервался до конца записи.")
         start = self.position
         self.position += count
-        return self.data[start:self.position]
+        return self.data[start : self.position]
 
     def count(self, maximum: int = MAX_ROWS) -> int:
         count = int.from_bytes(self.take(4), "big")
@@ -101,7 +103,9 @@ class _Reader:
         return int(unpack_from(">q", self.take(8))[0])
 
 
-def read_book_copy(data: bytes | bytearray, decisions: dict[str, SyncChoice] | None = None) -> BookCopy:
+def read_book_copy(
+    data: bytes | bytearray, decisions: dict[str, SyncChoice] | None = None
+) -> BookCopy:
     """Разбирает пакет до выбора каталога и открытия хранилища."""
     try:
         reader = _Reader(data)
@@ -113,7 +117,9 @@ def read_book_copy(data: bytes | bytearray, decisions: dict[str, SyncChoice] | N
             raise ValidationError("После книги в пакете обнаружены лишние данные.")
         return BookCopy(origin, title, tuple(catalog), tuple(history))
     except (ValueError, KeyError, OverflowError) as exc:
-        raise ValidationError("Пакет книги содержит несовместимые или повреждённые записи.") from exc
+        raise ValidationError(
+            "Пакет книги содержит несовместимые или повреждённые записи."
+        ) from exc
 
 
 def _read_catalog(
@@ -144,7 +150,9 @@ def _read_catalog(
                 fields.update(kind=account_kind, institution_id=bank, currency=currency)
                 currencies[entity] = currency
             elif kind == "category":
-                fields.update(kind=CategoryKind(reader.string(7)).value, parent_id=reader.optional_id())
+                fields.update(
+                    kind=CategoryKind(reader.string(7)).value, parent_id=reader.optional_id()
+                )
             record = CatalogRecord(kind, entity, revision, fields)
             if kind == "category":
                 categories[entity] = record
@@ -175,7 +183,10 @@ def _read_catalog(
 
 
 def _read_history(
-    reader: _Reader, currencies: dict[str, str], known_revisions: set[str], decisions: dict[str, SyncChoice],
+    reader: _Reader,
+    currencies: dict[str, str],
+    known_revisions: set[str],
+    decisions: dict[str, SyncChoice],
 ) -> list[OperationRecord]:
     versions: dict[str, Operation] = {}
     heads: dict[str, Operation] = {}
@@ -193,7 +204,9 @@ def _read_history(
             instant = datetime.fromisoformat(stamp)
             if instant.tzinfo is None:
                 raise ValidationError("Время версии должно содержать часовой пояс.")
-            recorded = instant.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+            recorded = (
+                instant.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+            )
         elif parent is not None:
             raise ValidationError("В пакете не указано время исправления операции.")
         kind = OperationKind(reader.string(8))
@@ -214,10 +227,22 @@ def _read_history(
             for _ in range(reader.count(100))
         )
         refund_of, refund_version = reader.optional_id(), reader.optional_id()
-        fee, fee_category = (reader.integer(), reader.optional_id()) if reader.with_fees else (0, None)
+        fee, fee_category = (
+            (reader.integer(), reader.optional_id()) if reader.with_fees else (0, None)
+        )
         draft = OperationDraft(
-            kind, when, account, amount, category, destination, Money(fee, currency), fee_category,
-            note=note, parts=parts, refund_of=refund_of, refund_of_revision_id=refund_version,
+            kind,
+            when,
+            account,
+            amount,
+            category,
+            destination,
+            Money(fee, currency),
+            fee_category,
+            note=note,
+            parts=parts,
+            refund_of=refund_of,
+            refund_of_revision_id=refund_version,
         )
         previous = heads.get(identifier)
         if previous is None:
@@ -227,9 +252,15 @@ def _read_history(
             raise ValidationError("Нарушена последовательность исправлений операции.")
         choice = decisions.get(revision)
         if choice is not None:
-            if choice.entity != identifier or parent not in choice.parents or kind == OperationKind.OPENING:
+            if (
+                choice.entity != identifier
+                or parent not in choice.parents
+                or kind == OperationKind.OPENING
+            ):
                 raise ValidationError("Решение не соответствует исходным версиям.")
-        elif previous is not None and (previous.is_deleted or (draft == previous.draft) != bool(flag)):
+        elif previous is not None and (
+            previous.is_deleted or (draft == previous.draft) != bool(flag)
+        ):
             raise ValidationError("Нарушена последовательность исправлений операции.")
         if refund_version is not None:
             expense = versions.get(refund_version)
@@ -255,9 +286,9 @@ def restore_book_copy(
                 record.kind, record.fields, record.entity_id, record.revision_id
             )
         with session.mutex, session.engine.begin() as connection:
-            for record in copy.history:
+            for revision in copy.history:
                 session.add_copied_operation(
-                    connection, record.operation, record.parent, record.recorded_at
+                    connection, revision.operation, revision.parent, revision.recorded_at
                 )
             connection.exec_driver_sql(
                 "CREATE TABLE lan_book_origin (source_book TEXT PRIMARY KEY NOT NULL) STRICT"

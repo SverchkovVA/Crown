@@ -12,7 +12,12 @@ from sqlalchemy.exc import IntegrityError
 from personal_finance.application.book_restore import BookCopy, OperationRecord, read_book_copy
 from personal_finance.application.book_transfer import shared_book_id
 from personal_finance.application.catalog import utc_now
-from personal_finance.application.sync_choices import SyncChoice, decode_choices, read_choices, save_choice
+from personal_finance.application.sync_choices import (
+    SyncChoice,
+    decode_choices,
+    read_choices,
+    save_choice,
+)
 from personal_finance.application.vault import VaultSession
 from personal_finance.domain.errors import ValidationError
 from personal_finance.domain.ledger import Operation
@@ -108,16 +113,21 @@ def _closed_months(connection: Connection, book: str) -> set[str]:
     ).first()
     if has_periods is None:
         return set()
-    return set(connection.execute(
-        text("""SELECT p.month FROM entities e JOIN period_revisions p
+    return set(
+        connection.execute(
+            text("""SELECT p.month FROM entities e JOIN period_revisions p
             ON p.revision_id=e.accepted_revision_id
             WHERE e.book_id=:book AND e.kind='period' AND p.is_closed=1"""),
-        {"book": book},
-    ).scalars())
+            {"book": book},
+        ).scalars()
+    )
 
 
 def _apply(
-    session: VaultSession, connection: Connection, copy: BookCopy, payload: bytes | bytearray,
+    session: VaultSession,
+    connection: Connection,
+    copy: BookCopy,
+    payload: bytes | bytearray,
     choices: dict[str, SyncChoice],
 ) -> SyncSummary:
     _merge_catalog(session, connection, copy)
@@ -142,7 +152,9 @@ def _apply(
     }
     previous_pending = {
         row.version: (row.content_hash, row.reason)
-        for row in connection.exec_driver_sql("SELECT version,content_hash,reason FROM lan_sync_pending")
+        for row in connection.exec_driver_sql(
+            "SELECT version,content_hash,reason FROM lan_sync_pending"
+        )
     }
     local_choices = read_choices(connection)
     records = {record.operation.revision_id: record for record in copy.history}
@@ -158,9 +170,14 @@ def _apply(
         old = versions.get(identifier)
         prior = previous_pending.get(identifier)
         if (prior is not None and prior[0] != digest) or (
-            old is not None and (
-                old[0] != operation.id or choice != local_choices.get(identifier)
-                or old[1] != revision_hash(operation.draft, operation.is_deleted, old[2] if choice else record.parent)
+            old is not None
+            and (
+                old[0] != operation.id
+                or choice != local_choices.get(identifier)
+                or old[1]
+                != revision_hash(
+                    operation.draft, operation.is_deleted, old[2] if choice else record.parent
+                )
             )
         ):
             raise ValidationError("Повторная версия содержит другие данные.")
@@ -178,19 +195,32 @@ def _apply(
         if choice is not None and head is not None and head[0] in choice.parents:
             adapted = replace(record, parent=head[0])
         reason = _blocked(adapted, head, versions, closed)
-        if reason == "dependency" and head is not None and (
-            choice is not None or previous_pending.get(record.parent or "", ("", ""))[1] == "resolved"
+        if (
+            reason == "dependency"
+            and head is not None
+            and (
+                choice is not None
+                or previous_pending.get(record.parent or "", ("", ""))[1] == "resolved"
+            )
         ):
             reason = "conflict"
-        if reason is None and choice is not None and record.parent is not None:
-            if records[record.parent].operation.draft.occurred_on.isoformat()[:7] in closed:
-                reason = "closed"
+        if (
+            reason is None
+            and choice is not None
+            and record.parent is not None
+            and records[record.parent].operation.draft.occurred_on.isoformat()[:7] in closed
+        ):
+            reason = "closed"
         if reason is None:
             try:
                 with connection.begin_nested():
                     session.add_copied_operation(
-                        connection, operation, adapted.parent, record.recorded_at,
-                        validate_state=True, resolving=choice is not None,
+                        connection,
+                        operation,
+                        adapted.parent,
+                        record.recorded_at,
+                        validate_state=True,
+                        resolving=choice is not None,
                     )
                     if choice is not None:
                         save_choice(connection, choice)
@@ -198,7 +228,9 @@ def _apply(
                 reason = "validation"
         if reason is None:
             versions[identifier] = (
-                operation.id, revision_hash(operation.draft, operation.is_deleted, adapted.parent), adapted.parent
+                operation.id,
+                revision_hash(operation.draft, operation.is_deleted, adapted.parent),
+                adapted.parent,
             )
             heads[operation.id] = (identifier, operation.draft.occurred_on)
             applied += 1
@@ -206,7 +238,12 @@ def _apply(
             if choice is not None:
                 _archive_before(record.parent, records, waiting, versions)
         else:
-            waiting[identifier] = {"version": identifier, "entity": operation.id, "digest": digest, "reason": reason}
+            waiting[identifier] = {
+                "version": identifier,
+                "entity": operation.id,
+                "digest": digest,
+                "reason": reason,
+            }
     if accepted:
         connection.execute(text("DELETE FROM lan_sync_pending WHERE version=:version"), accepted)
     if waiting:
@@ -225,9 +262,11 @@ def _apply(
             SELECT 1 FROM lan_sync_pending p WHERE p.packet=lan_sync_packets.digest
         )"""
     )
-    totals = Counter(connection.exec_driver_sql(
-        "SELECT reason FROM lan_sync_pending WHERE reason<>'resolved'"
-    ).scalars())
+    totals: Counter[str] = Counter(
+        connection.exec_driver_sql(
+            "SELECT reason FROM lan_sync_pending WHERE reason<>'resolved'"
+        ).scalars()
+    )
     return SyncSummary(applied, known, dict(sorted(totals.items())))
 
 
@@ -240,8 +279,10 @@ def _receipt_hash(record: OperationRecord, choice: SyncChoice | None) -> str:
 
 
 def _archive_before(
-    parent: str | None, records: dict[str, OperationRecord],
-    waiting: dict[str, dict[str, str]], versions: dict[str, tuple[str, str, str | None]],
+    parent: str | None,
+    records: dict[str, OperationRecord],
+    waiting: dict[str, dict[str, str]],
+    versions: dict[str, tuple[str, str, str | None]],
 ) -> None:
     while parent is not None and parent not in versions:
         if parent in waiting:
@@ -293,20 +334,34 @@ def inspect_pending_versions(session: VaultSession) -> list[PendingSyncReview]:
             by_packet: dict[str, dict[str, OperationRecord]] = {}
             local: dict[str, Operation | None] = {}
             pending = []
-            for version, entity, reason, packet in rows:
+            for row in rows:
+                version, entity, reason, packet = row.version, row.entity, row.reason, row.packet
                 if packet not in by_packet:
-                    blob = connection.execute(
-                        text("SELECT payload FROM lan_sync_packets WHERE digest=:id"), {"id": packet}
+                    blob: bytes = connection.execute(
+                        text("SELECT payload FROM lan_sync_packets WHERE digest=:id"),
+                        {"id": packet},
                     ).scalar_one()
-                    by_packet[packet] = {record.operation.revision_id: record for record in read_sync_packet(blob)[0].history}
+                    by_packet[packet] = {
+                        record.operation.revision_id: record
+                        for record in read_sync_packet(blob)[0].history
+                    }
                 record = by_packet[packet][version]
                 if entity not in local:
                     found = connection.execute(
-                        text("SELECT 1 FROM entities WHERE id=:id AND book_id=:book AND kind='operation'"),
+                        text(
+                            "SELECT 1 FROM entities WHERE id=:id AND book_id=:book "
+                            "AND kind='operation'"
+                        ),
                         {"id": entity, "book": session.book_id},
                     ).first()
-                    local[entity] = session.read_operation_history(connection, entity)[-1] if found else None
-                pending.append(PendingSyncReview(_REASONS[reason], record.operation, local[entity], reason == "conflict"))
+                    local[entity] = (
+                        session.read_operation_history(connection, entity)[-1] if found else None
+                    )
+                pending.append(
+                    PendingSyncReview(
+                        _REASONS[reason], record.operation, local[entity], reason == "conflict"
+                    )
+                )
             return pending
 
 
@@ -320,10 +375,11 @@ def retry_pending_versions(session: VaultSession) -> SyncSummary:
                 return SyncSummary(0, 0, {})
             packets = connection.exec_driver_sql(
                 """SELECT payload FROM lan_sync_packets b WHERE EXISTS (
-                    SELECT 1 FROM lan_sync_pending p WHERE p.packet=b.digest AND p.reason<>'resolved'
+                    SELECT 1 FROM lan_sync_pending p
+                    WHERE p.packet=b.digest AND p.reason<>'resolved'
                 ) ORDER BY b.rowid"""
             )
-            payloads = [bytes(payload) for payload in packets.scalars()]
+            payloads = [bytes(row.payload) for row in packets]
         applied = known = 0
         pending: dict[str, int] = {}
         for payload in payloads:
@@ -334,7 +390,9 @@ def retry_pending_versions(session: VaultSession) -> SyncSummary:
         return SyncSummary(applied, known, pending)
 
 
-def choose_sync_version(session: VaultSession, incoming_id: str, expected: str, *, take_incoming: bool) -> str:
+def choose_sync_version(
+    session: VaultSession, incoming_id: str, expected: str, *, take_incoming: bool
+) -> str:
     """Фиксирует подтверждённое решение и сохраняет обе исходные ветви."""
     with session.mutex:
         session.ensure_open()
@@ -358,19 +416,29 @@ def choose_sync_version(session: VaultSession, incoming_id: str, expected: str, 
             if incoming.draft.kind.value == "opening" or current.draft.kind.value == "opening":
                 raise ValidationError("Начальные остатки требуют ручной сверки.")
             closed = _closed_months(connection, session.book_id)
-            if any(item.draft.occurred_on.isoformat()[:7] in closed for item in (current, incoming)):
+            if any(
+                item.draft.occurred_on.isoformat()[:7] in closed for item in (current, incoming)
+            ):
                 raise ValidationError("Сначала явно откройте затронутый месяц в разделе «Периоды».")
             selected = incoming if take_incoming else current
             merged = replace(selected, revision_id=str(uuid4()))
             first, second = sorted((current.revision_id, incoming_id))
             session.add_copied_operation(
-                connection, merged, current.revision_id, utc_now(), validate_state=True, resolving=True,
+                connection,
+                merged,
+                current.revision_id,
+                utc_now(),
+                validate_state=True,
+                resolving=True,
             )
             save_choice(connection, SyncChoice(merged.revision_id, current.id, first, second))
             parent: str | None = incoming_id
             while parent is not None:
                 updated = connection.execute(
-                    text("UPDATE lan_sync_pending SET reason='resolved' WHERE version=:id AND entity=:entity"),
+                    text(
+                        "UPDATE lan_sync_pending SET reason='resolved' "
+                        "WHERE version=:id AND entity=:entity"
+                    ),
                     {"id": parent, "entity": current.id},
                 )
                 if not updated.rowcount:

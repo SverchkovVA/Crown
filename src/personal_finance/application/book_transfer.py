@@ -6,6 +6,7 @@ from struct import pack
 from uuid import UUID, uuid4
 
 from sqlalchemy import Connection, text
+from sqlalchemy.engine import ScalarResult
 
 from personal_finance.application.sync_choices import encode_choices, read_choices
 from personal_finance.application.sync_preflight import TAG_SECTION, inspect_book_transfer
@@ -79,23 +80,34 @@ def snapshot_for_android(
             _, version_count, sections = inspection
             if not synchronizing:
                 if excluded_sections is not None and sections != excluded_sections:
-                    raise ValidationError("Состав книги изменился. Проверьте разделы перед переносом заново.")
+                    raise ValidationError(
+                        "Состав книги изменился. Проверьте разделы перед переносом заново."
+                    )
                 if sections and excluded_sections is None:
-                    raise ValidationError("Перенос пока не поддерживает: " + ", ".join(sorted(sections)))
+                    raise ValidationError(
+                        "Перенос пока не поддерживает: " + ", ".join(sorted(sections))
+                    )
             omit_tags = not synchronizing and TAG_SECTION in (excluded_sections or ())
             session.check_integrity()
-            with_fees = connection.exec_driver_sql(
-                "SELECT 1 FROM operation_revisions WHERE fee_minor<>0 LIMIT 1"
-            ).first() is not None
+            with_fees = (
+                connection.exec_driver_sql(
+                    "SELECT 1 FROM operation_revisions WHERE fee_minor<>0 LIMIT 1"
+                ).first()
+                is not None
+            )
             writer = _BookWriter(with_fees=with_fees)
             try:
                 # Связанный обмен использует точный состав каждой ревизии.
-                identifier = str(uuid4()) if omit_tags else shared_book_id(connection, session.book_id)
+                identifier = (
+                    str(uuid4()) if omit_tags else shared_book_id(connection, session.book_id)
+                )
                 writer.identifier(identifier)
                 writer.string(session.name, 100)
                 _write_catalog(writer, connection, session.book_id)
                 choices = read_choices(connection) if synchronizing else {}
-                _write_log(writer, session, connection, version_count, set(choices), omit_tags=omit_tags)
+                _write_log(
+                    writer, session, connection, version_count, set(choices), omit_tags=omit_tags
+                )
                 result = encode_choices(writer.data, choices)
                 if result is not writer.data:
                     writer.data[:] = bytes(len(writer.data))
@@ -174,7 +186,7 @@ def _write_log(
         )
     }
     by_id: dict[str, tuple[Operation, str | None]] = {}
-    operation_ids = connection.execute(
+    operation_ids: ScalarResult[str] = connection.execute(
         text("SELECT id FROM entities WHERE book_id=:book AND kind='operation' ORDER BY id"),
         {"book": session.book_id},
     ).scalars()
@@ -188,7 +200,7 @@ def _write_log(
 
     remaining: dict[str, int] = {}
     followers: dict[str, list[str]] = defaultdict(list)
-    ready = deque()
+    ready: deque[str] = deque()
     for identifier, (operation, parent) in by_id.items():
         required = {value for value in (parent, operation.draft.refund_of_revision_id) if value}
         if not required <= by_id.keys():
@@ -211,10 +223,17 @@ def _write_log(
             projected = replace(
                 draft,
                 tag_ids=(),
-                refund_of_revision_id=retained[refund_revision].revision_id if refund_revision else None,
+                refund_of_revision_id=retained[refund_revision].revision_id
+                if refund_revision
+                else None,
             )
             operation = replace(operation, draft=projected)
-        if omit_tags and previous and operation.draft == previous.draft and operation.is_deleted == previous.is_deleted:
+        if (
+            omit_tags
+            and previous
+            and operation.draft == previous.draft
+            and operation.is_deleted == previous.is_deleted
+        ):
             # Правка только тегов исчезает из копии. Ссылки идут к ближайшей сохранённой версии.
             retained[identifier] = previous
         else:
@@ -228,12 +247,18 @@ def _write_log(
         raise ValidationError("В журнале обнаружены циклические ссылки между версиями.")
     writer.count(len(versions))
     for operation, previous, recorded_at in versions:
-        _write_version(writer, operation, previous, recorded_at, resolved=operation.revision_id in decisions)
+        _write_version(
+            writer, operation, previous, recorded_at, resolved=operation.revision_id in decisions
+        )
 
 
 def _write_version(
-    writer: _BookWriter, item: Operation, previous: Operation | None, recorded_at: str,
-    *, resolved: bool = False,
+    writer: _BookWriter,
+    item: Operation,
+    previous: Operation | None,
+    recorded_at: str,
+    *,
+    resolved: bool = False,
 ) -> None:
     draft = item.draft
     if draft.tag_ids:
