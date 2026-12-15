@@ -66,7 +66,9 @@ class TrustedDevices:
             state = self._read()
             if state and peer in state.peers:
                 peers = tuple(value for value in state.peers if value != peer)
-                grants = frozenset(value for value in state.grants if not value.startswith(f"{peer}:"))
+                grants = frozenset(
+                    value for value in state.grants if not value.startswith(f"{peer}:")
+                )
                 self._write(_TrustState(state.identity, peers, grants))
 
     def allows_book(self, peer: str, replica_id: str) -> bool:
@@ -105,7 +107,9 @@ class TrustedDevices:
             not isinstance(identity, str)
             or not isinstance(peers, list)
             or len(peers) > _LIMIT
-            or any(not isinstance(peer, str) or _FINGERPRINT.fullmatch(peer) is None for peer in peers)
+            or any(
+                not isinstance(peer, str) or _FINGERPRINT.fullmatch(peer) is None for peer in peers
+            )
             or len(set(peers)) != len(peers)
         ):
             raise ValueError("Повреждено хранилище сопряжения")

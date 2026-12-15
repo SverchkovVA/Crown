@@ -19,24 +19,24 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from personal_finance.domain.errors import FinanceError
 from personal_finance.infrastructure.pairing.host_identity import HostIdentity
-from personal_finance.infrastructure.pairing.windows_addresses import pin_ipv4_interface
 from personal_finance.infrastructure.pairing.protocol import (
     APPROVE,
     CHALLENGE,
     COMPLETE,
     DECLINE,
     HELLO,
-    PROOF_CONTEXT,
     PREVIEW_BOOK,
-    RECEIVED,
+    PROOF_CONTEXT,
     RECEIVE_BOOK,
+    RECEIVED,
+    RECONNECT,
     SEND_BOOK,
     SYNC_BOOK,
-    RECONNECT,
     VERIFY,
     Invitation,
     is_private_lan,
 )
+from personal_finance.infrastructure.pairing.windows_addresses import pin_ipv4_interface
 
 
 class PairingPhase(Enum):
@@ -146,8 +146,11 @@ class PairingServer:
         if receive_book is not None and (known_peer is None or book is not None):
             raise ValueError("Для приёма книги выберите один доверенный телефон")
         if exchange is not None and (
-            known_peer is None or book is not None or receive_book is not None
-            or len(exchange.family) != 16 or not exchange.allowed()
+            known_peer is None
+            or book is not None
+            or receive_book is not None
+            or len(exchange.family) != 16
+            or not exchange.allowed()
         ):
             raise ValueError("Для обмена требуется разрешение выбранного телефона")
         identity = registry.identity()
@@ -207,7 +210,10 @@ class PairingServer:
     def close(self) -> None:
         with self._lock:
             if self._status.phase in (
-                PairingPhase.WAITING, PairingPhase.VERIFY, PairingPhase.INCOMING, PairingPhase.COPYING
+                PairingPhase.WAITING,
+                PairingPhase.VERIFY,
+                PairingPhase.INCOMING,
+                PairingPhase.COPYING,
             ):
                 self._status = PairingStatus(PairingPhase.CANCELLED)
             self._approved.set()
@@ -227,7 +233,10 @@ class PairingServer:
     def _set_terminal(self, phase: PairingPhase, message: str | None = None) -> None:
         with self._lock:
             if self._status.phase in (
-                PairingPhase.WAITING, PairingPhase.VERIFY, PairingPhase.INCOMING, PairingPhase.COPYING
+                PairingPhase.WAITING,
+                PairingPhase.VERIFY,
+                PairingPhase.INCOMING,
+                PairingPhase.COPYING,
             ):
                 self._status = PairingStatus(phase, message=message)
 
@@ -313,7 +322,9 @@ class PairingServer:
             with self._lock:
                 self._active = None
 
-    def _finish_peer(self, channel: ssl.SSLSocket, deadline: float, *, preview: bool = False) -> bool:
+    def _finish_peer(
+        self, channel: ssl.SSLSocket, deadline: float, *, preview: bool = False
+    ) -> bool:
         challenge = secrets.token_bytes(32)
         channel.settimeout(max(0.001, deadline - time.monotonic()))
         channel.sendall(CHALLENGE + challenge)
@@ -429,8 +440,7 @@ class PairingServer:
                 payload[:] = bytes(len(payload))
             self._acknowledge(
                 channel,
-                "Компьютер обработал версии, но не смог отправить подтверждение. "
-                "Повторите обмен.",
+                "Компьютер обработал версии, но не смог отправить подтверждение. Повторите обмен.",
                 message,
             )
         except FinanceError as error:
@@ -453,9 +463,7 @@ class PairingServer:
         else:
             self._set_terminal(PairingPhase.CONNECTED, message)
 
-    def _receive_book(
-        self, channel: ssl.SSLSocket, save: Callable[[str, bytearray], None]
-    ) -> bool:
+    def _receive_book(self, channel: ssl.SSLSocket, save: Callable[[str, bytearray], None]) -> bool:
         try:
             channel.sendall(COMPLETE)
             (size,) = unpack(">H", _read_exact(channel, 2, self._deadline))

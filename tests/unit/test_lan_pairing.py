@@ -91,9 +91,7 @@ def _claim(pairing: PairingServer, phone: ssl.SSLSocket) -> str:
     return code
 
 
-def _proof(
-    phone: ssl.SSLSocket, key: ec.EllipticCurvePrivateKey, *, accepted: bool = True
-) -> str:
+def _proof(phone: ssl.SSLSocket, key: ec.EllipticCurvePrivateKey, *, accepted: bool = True) -> str:
     with phone.makefile("rb") as stream:
         packet = stream.read(33)
     assert packet[:1] == CHALLENGE
@@ -219,9 +217,7 @@ def test_book_grant_survives_reopen_and_stays_with_replica_and_peer(tmp_path: Pa
     assert reopened.list() == (second, phone)
 
 
-def test_idle_invitation_expires(
-    monkeypatch: pytest.MonkeyPatch, registry: MemoryRegistry
-) -> None:
+def test_idle_invitation_expires(monkeypatch: pytest.MonkeyPatch, registry: MemoryRegistry) -> None:
     monkeypatch.setattr(server, "is_private_lan", lambda _: True)
     monkeypatch.setattr(protocol, "is_private_lan", lambda _: True)
     pairing = PairingServer("127.0.0.1", registry, lifetime=0.1)

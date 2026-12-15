@@ -50,8 +50,7 @@ class SqlCatalogRepository:
         receipt = (
             connection.execute(
                 text(
-                    "SELECT command_hash, entity_id, revision_id "
-                    "FROM command_receipts WHERE id=:id"
+                    "SELECT command_hash, entity_id, revision_id FROM command_receipts WHERE id=:id"
                 ),
                 {"id": command_id},
             )
@@ -60,9 +59,7 @@ class SqlCatalogRepository:
         )
         if receipt:
             if receipt["command_hash"] != digest:
-                raise ValidationError(
-                    "Идентификатор действия уже использован для других данных."
-                )
+                raise ValidationError("Идентификатор действия уже использован для других данных.")
             return receipt["entity_id"], receipt["revision_id"]
         if kind == "account" and payload["institution_id"] is not None:
             valid = connection.execute(
@@ -219,4 +216,3 @@ class SqlCatalogRepository:
                     ).hexdigest()
                     if digest != row["content_hash"]:
                         raise VaultError("Содержимое версии не соответствует контрольному хешу.")
-

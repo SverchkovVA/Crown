@@ -17,8 +17,13 @@ _NONCE_SIZE = 16
 
 class DiscoveryResponder:
     def __init__(
-        self, address: str, port: int, certificate_sha256: str, *,
-        offers_copy: bool = False, interface_index: int | None = None,
+        self,
+        address: str,
+        port: int,
+        certificate_sha256: str,
+        *,
+        offers_copy: bool = False,
+        interface_index: int | None = None,
     ) -> None:
         self._queries = (_QUERY, _COPY_QUERY) if offers_copy else (_QUERY,)
         fingerprint = bytes.fromhex(certificate_sha256)
