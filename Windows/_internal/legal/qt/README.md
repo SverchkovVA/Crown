@@ -10,6 +10,6 @@ Crown использует Qt 6.12.0, PySide6 Essentials 6.12.0 и Shiboken6 6.1
 - [Уведомления Qt for Python](https://doc.qt.io/qtforpython-6/licenses.html)
 - [Mesa llvmpipe из состава Windows-библиотек Qt](https://doc.qt.io/qt-6/qt-attribution-llvmpipe.html)
 - [Microsoft Visual C++ Runtime](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files)
-- [Исходный проект Crown и его уведомления](https://github.com/SverchkovVA/Crown/blob/12d393727e2ad61635d6b33499ac395af4d23930/THIRD_PARTY_NOTICES.md)
+- [Исходный проект Crown и его уведомления](https://github.com/SverchkovVA/Crown/blob/2110147e02d8c5233d39eb53635466a7017b3a94/THIRD_PARTY_NOTICES.md)
 
 Лицензии Python и его зависимостей включены в соседние каталоги `windows-foundation` и `python-packages`. Уведомления Android находятся внутри APK.
