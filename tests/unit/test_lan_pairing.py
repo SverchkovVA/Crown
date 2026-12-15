@@ -8,10 +8,11 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from personal_finance.infrastructure.pairing import protocol, server
+from personal_finance.infrastructure.pairing import protocol, server, trusted_devices
 from personal_finance.infrastructure.pairing.host_identity import HostIdentity
 from personal_finance.infrastructure.pairing.protocol import (
     APPROVE,
@@ -194,10 +195,25 @@ def test_only_selected_saved_key_can_reconnect(
         PairingServer("127.0.0.1", registry, known_peer=selected)
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Требуется DPAPI Windows")
-def test_book_grant_survives_reopen_and_stays_with_replica_and_peer(tmp_path: Path) -> None:
+def test_book_grant_survives_reopen_and_stays_with_replica_and_peer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "devices.bin"
     registry = TrustedDevices(path)
+    if sys.platform != "win32":
+        # Вне Windows штатное хранилище обязано отказать до записи файла.
+        with pytest.raises(OSError, match="профиль Windows"):
+            registry.identity()
+        assert not path.exists()
+
+        # Подменяем только системную защиту на время этого теста.
+        cipher = Fernet(Fernet.generate_key())
+
+        def protect(data: bytes, *, decrypt: bool = False) -> bytes:
+            return cipher.decrypt(data) if decrypt else cipher.encrypt(data)
+
+        monkeypatch.setattr(trusted_devices, "protect_user_data", protect)
+
     original_identity = registry.identity().fingerprint
     phone, second = "a" * 64, "b" * 64
     replica, other_replica = str(uuid4()), str(uuid4())
@@ -205,6 +221,8 @@ def test_book_grant_survives_reopen_and_stays_with_replica_and_peer(tmp_path: Pa
     registry.remember(second)
     registry.set_book_access(phone, replica, True)
 
+    sealed = path.read_bytes()
+    assert b"PRIVATE KEY" not in sealed and phone.encode() not in sealed
     reopened = TrustedDevices(path)
     assert reopened.identity().fingerprint == original_identity
     assert reopened.allows_book(phone, replica)
