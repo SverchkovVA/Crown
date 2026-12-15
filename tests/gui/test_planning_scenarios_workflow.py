@@ -34,6 +34,7 @@ def context(qtbot):
     window = MainWindow()
     qtbot.addWidget(window)
     session = SimpleNamespace(
+        replica_id=uid(52),
         mutex=threading.RLock(),
         ensure_open=Mock(),
         close=Mock(),

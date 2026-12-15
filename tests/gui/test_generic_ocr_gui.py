@@ -169,7 +169,10 @@ def test_auto_selects_list_or_card_without_a_bank_template():
     )
 
 
-def test_explicit_history_button_uses_one_worker(qtbot, session, monkeypatch):
+@pytest.mark.parametrize("with_account", [False, True])
+def test_explicit_history_button_uses_one_worker(qtbot, session, monkeypatch, with_account):
+    if with_account:
+        session.catalog.add_account("Учебный счёт", AccountKind.CASH)
     recognition, engine = service(history_source().history.document)
     window = MainWindow(ocr_recognitions=(recognition,))
     qtbot.addWidget(window)
@@ -180,7 +183,9 @@ def test_explicit_history_button_uses_one_worker(qtbot, session, monkeypatch):
     window.activate_session(session)
     window.show()
     window.ocr_button.click()
-    assert window.ocr_input.isVisible() and window.add_operation_button.isVisible()
+    assert window.ocr_input.isVisible()
+    assert window.add_operation_button.isVisible() == with_account
+    assert window.first_account_button.isVisible() == (not with_account)
     window.ocr_input.mode.setCurrentIndex(1)
     window.ocr_input.choose_files()
     assert window.ocr_input.files.count() == 2

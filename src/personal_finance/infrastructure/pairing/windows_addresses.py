@@ -111,7 +111,7 @@ def pin_ipv4_interface(channel: socket.socket, index: int) -> None:
     channel.setsockopt(socket.IPPROTO_IP, _IP_UNICAST_IF, index.to_bytes(4, "big"))
 
 
-def _address_table(ip_helper: ctypes.WinDLL) -> tuple[tuple[str, int], ...]:
+def _address_table(ip_helper: ctypes.CDLL) -> tuple[tuple[str, int], ...]:
     get_table = ip_helper.GetIpAddrTable
     get_table.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_int]
     get_table.restype = ctypes.c_uint32
