@@ -5,15 +5,22 @@ import java.io.DataOutputStream
 import java.util.ArrayDeque
 import java.util.UUID
 
-private val supportedKinds = setOf(AccountKind.DebitCard, AccountKind.Saving, AccountKind.Cash, AccountKind.Brokerage)
+private val supportedKinds = setOf(
+    AccountKind.DebitCard, AccountKind.Saving, AccountKind.Cash, AccountKind.Brokerage,
+    AccountKind.Other, AccountKind.CreditCard, AccountKind.Deposit,
+)
 
 internal fun encodeBookForWindows(
     bookId: String, data: BackupLedger, origins: SyncOrigins, versions: List<CopyOperationVersion>,
     choices: Map<String, SyncChoice> = emptyMap(),
 ): ByteArray {
     data.validate(resolutionSlots(versions, choices))
-    require(data.accounts.all { it.kind in supportedKinds && (it.kind != AccountKind.Cash || it.bankId == null) }) {
-        "В книге есть вид счёта, который Windows пока не поддерживает."
+    val unsupported = data.accounts.map { it.kind }.distinct().filterNot { it in supportedKinds }
+    require(unsupported.isEmpty()) {
+        "Windows пока не поддерживает следующие виды счетов — " + unsupported.joinToString { it.title } + "."
+    }
+    require(data.accounts.none { it.kind == AccountKind.Cash && it.bankId != null }) {
+        "Для обмена с Windows наличные должны быть без привязки к банку."
     }
     require(data.catalogEvents.all { it.created }) { "Перенос истории справочников пока недоступен." }
 
