@@ -14,7 +14,11 @@ from personal_finance.application.book_sync import (
     retry_pending_versions,
 )
 from personal_finance.application.book_transfer import snapshot_for_android
-from personal_finance.application.sync_preflight import TAG_SECTION, book_transfer_exclusions
+from personal_finance.application.sync_preflight import (
+    TAG_CATALOG_SECTION,
+    TAG_SECTION,
+    book_transfer_exclusions,
+)
 from personal_finance.domain.errors import ValidationError
 from personal_finance.domain.ledger import OperationDraft, OperationKind
 from personal_finance.domain.models import AccountKind, CategoryKind, Money
@@ -121,6 +125,37 @@ def test_conflict_requires_current_revision_and_result_reaches_peer(
         assert receiver.ledger.operations() == [merged]
         assert receiver.ledger.balances()[0].amount.minor == -chosen.draft.amount.minor
         receiver.check_integrity()
+
+
+def test_unused_tag_preserves_link_and_assignment_requires_new_consent(session, purchase, tmp_path):
+    tag = session.organization.add_tag("Планы")
+    original = book_transfer_exclusions(session)
+    assert original == {TAG_CATALOG_SECTION}
+    with pytest.raises(ValidationError, match=TAG_CATALOG_SECTION):
+        snapshot_for_android(session)
+    with packet(session, excluded_sections=original) as payload:
+        other, _ = restore_book_copy(
+            tmp_path / "linked.pfvault", BACKUP_PASSWORD, payload, expected_name=session.name
+        )
+    try:
+        assert not book_transfer_exclusions(other)
+        updated = revise(other, purchase, 1250)
+        assert send(other, session).applied == 1
+        assert send(session, other).known == 2
+        tagged = session.ledger.replace(
+            purchase.id, updated.revision_id, replace(updated.draft, tag_ids=(tag.id,))
+        )
+        with pytest.raises(ValidationError, match="Состав книги изменился"):
+            snapshot_for_android(session, excluded_sections=original)
+        session.ledger.replace(purchase.id, tagged.revision_id, updated.draft)
+        assert book_transfer_exclusions(session) == {TAG_SECTION}
+        with pytest.raises(ValidationError, match="В истории операций есть теги"):
+            send(session, other)
+        assert other.ledger.history(purchase.id) == [purchase, updated]
+        session.check_integrity()
+        other.check_integrity()
+    finally:
+        other.close()
 
 
 def test_omitting_tags_requires_consent_and_detaches_copy(session, purchase, tmp_path):

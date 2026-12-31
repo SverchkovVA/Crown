@@ -13,6 +13,7 @@ from personal_finance.application.sync_preflight import TAG_SECTION, inspect_boo
 from personal_finance.application.vault import VaultSession
 from personal_finance.domain.errors import ValidationError
 from personal_finance.domain.ledger import Operation, OperationKind
+from personal_finance.infrastructure.persistence.catalog_repository import account_kind_sql
 
 SIGNATURE = b"CROWN-LAN-BOOK\x01"
 FEE_SIGNATURE = b"CROWN-LAN-BOOK\x02"
@@ -24,6 +25,9 @@ _ANDROID_ACCOUNT_KINDS = {
     "savings": "saving",
     "cash": "cash",
     "investment": "brokerage",
+    "other": "other",
+    "credit_card": "credit_card",
+    "deposit": "deposit",
 }
 
 
@@ -127,9 +131,10 @@ def shared_book_id(connection: Connection, local_id: str) -> str:
 
 
 def _write_catalog(writer: _BookWriter, connection: Connection, book_id: str) -> None:
+    accounts = f"p.name,{account_kind_sql(connection)} AS kind,p.institution_id,p.currency"
     for entity, table, columns in (
         ("institution", "institution_revisions", "p.name"),
-        ("account", "account_revisions", "p.name,p.kind,p.institution_id,p.currency"),
+        ("account", "account_revisions", accounts),
         ("category", "category_revisions", "p.name,p.kind,p.parent_id"),
     ):
         rows = connection.execute(
@@ -262,7 +267,10 @@ def _write_version(
 ) -> None:
     draft = item.draft
     if draft.tag_ids:
-        raise ValidationError("Перенос пока не поддерживает теги операций.")
+        raise ValidationError(
+            "В истории операций есть теги. Синхронизация такой истории пока недоступна. "
+            "Можно отправить отдельную копию журнала без тегов."
+        )
     if not 1900 <= draft.occurred_on.year <= 9999:
         raise ValidationError("В книге есть дата за пределами календаря Android.")
     if previous is not None and (

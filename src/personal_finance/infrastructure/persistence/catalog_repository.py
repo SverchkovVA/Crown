@@ -10,8 +10,48 @@ from sqlalchemy import Connection, Engine, text
 
 from personal_finance.application.catalog import utc_now
 from personal_finance.domain.errors import ValidationError, VaultError
-from personal_finance.domain.models import Account, AccountKind, Category, CategoryKind, Institution
+from personal_finance.domain.models import (
+    EXTENDED_ACCOUNT_KINDS,
+    Account,
+    AccountKind,
+    Category,
+    CategoryKind,
+    Institution,
+)
 from personal_finance.infrastructure.security.keys import canonical_json
+
+
+def _save_account_kind(connection: Connection, revision: str, kind: str) -> None:
+    """Уточнение вида относится к одной неизменяемой версии обычного счёта."""
+    connection.exec_driver_sql("""CREATE TABLE IF NOT EXISTS account_kind_details (
+        revision_id TEXT PRIMARY KEY NOT NULL REFERENCES account_revisions(revision_id),
+        kind TEXT NOT NULL CHECK(kind IN ('other','credit_card','deposit'))
+    ) STRICT""")
+    for action in ("UPDATE", "DELETE"):
+        connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS account_kind_details_no_{action}
+            BEFORE {action} ON account_kind_details BEGIN
+            SELECT RAISE(ABORT, 'immutable account kind'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS account_kind_details_insert
+        BEFORE INSERT ON account_kind_details WHEN NOT EXISTS (
+            SELECT 1 FROM account_revisions a JOIN entity_revisions r ON r.id=a.revision_id
+            WHERE r.id=NEW.revision_id AND r.sealed=0 AND a.kind='debit'
+        ) BEGIN SELECT RAISE(ABORT, 'invalid account kind'); END""")
+    connection.execute(
+        text("INSERT INTO account_kind_details (revision_id,kind) VALUES (:id,:kind)"),
+        {"id": revision, "kind": kind},
+    )
+
+
+def account_kind_sql(connection: Connection) -> str:
+    """Чтение даже старой книги не должно создавать таблиц."""
+    present = connection.exec_driver_sql(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_kind_details'"
+    ).first()
+    if not present:
+        return "p.kind"
+    return """CASE WHEN p.kind='debit' THEN COALESCE(
+        (SELECT d.kind FROM account_kind_details d WHERE d.revision_id=p.revision_id),p.kind
+    ) ELSE p.kind END"""
 
 
 class SqlCatalogRepository:
@@ -122,10 +162,16 @@ class SqlCatalogRepository:
         table, columns = tables[kind]
         names = ",".join(("revision_id", *columns))
         placeholders = ",".join(":" + name for name in ("revision_id", *columns))
+        # Ограничение видов в базовой таблице действует с 0002. Хеш и квитанция
+        # относятся к точному виду счёта, включая уточнение для обмена с Android.
+        detailed = kind == "account" and payload["kind"] in EXTENDED_ACCOUNT_KINDS
+        stored = {**payload, "kind": AccountKind.DEBIT.value} if detailed else payload
         connection.execute(
             text(f"INSERT INTO {table} ({names}) VALUES ({placeholders})"),
-            {"revision_id": revision_id, **payload},
+            {"revision_id": revision_id, **stored},
         )
+        if detailed:
+            _save_account_kind(connection, revision_id, payload["kind"])
         connection.execute(
             text("UPDATE entity_revisions SET sealed=1 WHERE id=:id"), {"id": revision_id}
         )
@@ -157,6 +203,8 @@ class SqlCatalogRepository:
 
     def _rows(self, table: str, columns: str) -> list[dict[str, Any]]:
         with self._mutex, self._engine.connect() as connection:
+            if table == "account_revisions":
+                columns += f",{account_kind_sql(connection)} AS kind"
             return [
                 dict(row)
                 for row in connection.execute(
@@ -184,7 +232,7 @@ class SqlCatalogRepository:
                 r["currency"],
                 r["revision_id"],
             )
-            for r in self._rows("account_revisions", "p.name,p.kind,p.institution_id,p.currency")
+            for r in self._rows("account_revisions", "p.name,p.institution_id,p.currency")
         ]
 
     def categories(self) -> list[Category]:
@@ -201,7 +249,12 @@ class SqlCatalogRepository:
         }
         with self._mutex, self._engine.connect() as connection:
             for kind, (table, columns) in tables.items():
-                names = ",".join(f"p.{column}" for column in columns)
+                names = ",".join(
+                    f"{account_kind_sql(connection)} AS kind"
+                    if kind == "account" and column == "kind"
+                    else f"p.{column}"
+                    for column in columns
+                )
                 rows = connection.execute(
                     text(f"""SELECT r.content_hash, {names}
                     FROM entity_revisions r JOIN entities e ON e.id=r.entity_id

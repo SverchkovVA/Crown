@@ -10,6 +10,7 @@ _BASE_TABLES = frozenset(
     {
         "alembic_version",
         "account_revisions",
+        "account_kind_details",
         "books",
         "category_revisions",
         "change_groups",
@@ -31,6 +32,7 @@ _BASE_TABLES = frozenset(
     }
 )
 TAG_SECTION = "Теги операций"
+TAG_CATALOG_SECTION = "Справочник тегов"
 
 _SECTIONS = {
     "bonus_": "Бонусные программы",
@@ -46,7 +48,7 @@ _SECTIONS = {
     "period_": "Периоды",
     "planning_": "Бюджеты, цели и календари",
     "reconciliation": "Сверка остатков",
-    "tag_": TAG_SECTION,
+    "tag_": TAG_CATALOG_SECTION,
 }
 
 
@@ -81,6 +83,9 @@ def inspect_book_transfer(connection: Connection) -> tuple[int, int, set[str]] |
             )
             sections.add(section)
 
+    # Только привязки к версиям операций меняют содержимое передаваемой истории.
+    if TAG_SECTION in sections:
+        sections.discard(TAG_CATALOG_SECTION)
     return counts.operations, counts.changes, sections
 
 

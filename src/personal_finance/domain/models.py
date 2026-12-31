@@ -75,13 +75,23 @@ class AccountKind(StrEnum):
     SAVINGS = "savings"
     CASH = "cash"
     INVESTMENT = "investment"
+    OTHER = "other"
+    CREDIT_CARD = "credit_card"
+    DEPOSIT = "deposit"
 
+
+EXTENDED_ACCOUNT_KINDS = frozenset(
+    {AccountKind.OTHER, AccountKind.CREDIT_CARD, AccountKind.DEPOSIT}
+)
 
 ACCOUNT_LABELS = {
     AccountKind.DEBIT: "Банковский счёт",
     AccountKind.SAVINGS: "Накопительный счёт",
     AccountKind.CASH: "Наличные",
     AccountKind.INVESTMENT: "Инвестиционный счёт",
+    AccountKind.OTHER: "Другой счёт",
+    AccountKind.CREDIT_CARD: "Кредитная карта",
+    AccountKind.DEPOSIT: "Вклад",
 }
 
 

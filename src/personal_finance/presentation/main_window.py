@@ -77,6 +77,7 @@ from personal_finance.application.ocr_cards import (
 from personal_finance.application.ocr_review import OcrReviewDefaults, suggest_corrections
 from personal_finance.application.sync_choices import decode_choices
 from personal_finance.application.sync_preflight import (
+    TAG_CATALOG_SECTION,
     TAG_SECTION,
     book_transfer_exclusions,
     describe_book_transfer,
@@ -129,6 +130,7 @@ from personal_finance.domain.investments import project_investments
 from personal_finance.domain.ledger import OPERATION_LABELS, Operation, OperationKind
 from personal_finance.domain.models import (
     ACCOUNT_LABELS,
+    EXTENDED_ACCOUNT_KINDS,
     RUB,
     Account,
     AccountKind,
@@ -2118,12 +2120,17 @@ class MainWindow(QMainWindow):
             if self.session is not session:
                 return
             if sections:
-                tag_notice = (
-                    "\n\nТеги и правки только тегов останутся в исходной книге. "
-                    "Эта копия не будет участвовать в двустороннем обмене с исходной книгой."
-                    if TAG_SECTION in sections
-                    else ""
-                )
+                tag_notice = ""
+                if TAG_SECTION in sections:
+                    tag_notice = (
+                        "\n\nТеги и правки только тегов останутся в исходной книге. "
+                        "Эта копия не будет участвовать в двустороннем обмене с исходной книгой."
+                    )
+                elif TAG_CATALOG_SECTION in sections:
+                    tag_notice = (
+                        "\n\nТеги ещё не назначались операциям. Копии сохранят связь. "
+                        "Если позже назначить тег операции в Windows, обмен приостановится."
+                    )
                 answer = QMessageBox.question(
                     self,
                     "Отправить только базовый журнал?",
@@ -4466,6 +4473,16 @@ class MainWindow(QMainWindow):
         form.addRow("Тип", kind)
         form.addRow("Банк", institution)
         form.addRow("Валюта", label("RUB"))
+        compatibility = label(
+            "После сохранения этого типа счёта для открытия книги потребуется "
+            "Crown для Windows dev153 или новее.",
+            "accountCompatibility",
+        )
+        form.addRow(compatibility)
+        compatibility.hide()
+        kind.currentIndexChanged.connect(
+            lambda _: compatibility.setVisible(kind.currentData() in EXTENDED_ACCOUNT_KINDS)
+        )
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )

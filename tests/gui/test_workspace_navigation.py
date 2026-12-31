@@ -3,9 +3,11 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QLabel,
     QLineEdit,
     QPushButton,
 )
@@ -135,10 +137,20 @@ def test_catalog_add_actions_open_in_their_pages_and_save(qtbot, session):
     assert [v.name for v in session.catalog.institutions()] == ["Проверочный банк"]
 
     account = open_form(window.pages.currentWidget(), window._account_forms, "Добавить счёт")
+    kinds = account.findChild(QComboBox)
+    notice = account.findChild(QLabel, "accountCompatibility")
+    assert notice.isHidden()
+    for kind in (AccountKind.OTHER, AccountKind.CREDIT_CARD, AccountKind.DEPOSIT):
+        kinds.setCurrentIndex(kinds.findData(kind.value))
+        assert not notice.isHidden() and "dev153" in notice.text()
+    kinds.setCurrentIndex(kinds.findData(AccountKind.CASH.value))
+    assert notice.isHidden()
+    kinds.setCurrentIndex(kinds.findData(AccountKind.OTHER.value))
     account.findChild(QLineEdit).setText("Проверочный счёт")
     account.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
     qtbot.waitUntil(lambda: not window._busy, timeout=10000)
     assert [v.name for v in session.catalog.accounts()] == ["Проверочный счёт"]
+    assert session.catalog.accounts()[0].kind is AccountKind.OTHER
 
     window.navigation.setCurrentRow(5)
     category = open_form(window.pages.currentWidget(), window._category_forms, "Добавить категорию")
