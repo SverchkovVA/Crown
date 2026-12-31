@@ -95,6 +95,16 @@ class PaymentAlertsTest {
         fun waitText(text: String) = rule.waitUntil(15_000) {
             rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
         }
+        fun toggleAlerts(enable: Boolean) {
+            val control = hasContentDescription("Напоминания о платежах")
+            val before = if (enable) isOff() else isOn()
+            val after = if (enable) isOn() else isOff()
+            rule.onNode(control).performScrollTo().assert(before).assertIsEnabled().performClick()
+            rule.waitUntil(15_000) {
+                rule.onAllNodes(control and after and isEnabled()).fetchSemanticsNodes().size == 1
+            }
+            assertEquals(enable, PaymentAlerts(context).enabled(1))
+        }
         fun unlock() {
             rule.onNode(hasText("Парольная фраза") and hasSetTextAction())
                 .performScrollTo().performTextReplacement(password)
@@ -107,15 +117,11 @@ class PaymentAlertsTest {
             runBlocking { repository.create(title, password.toCharArray()).first.close() }
             ActivityScenario.launch(MainActivity::class.java).use {
                 unlock()
-                rule.onNodeWithText("Включить напоминания").performScrollTo().performClick()
-                waitText("Выключить напоминания")
-                assertTrue(PaymentAlerts(context).enabled(1))
+                toggleAlerts(true)
                 rule.onNodeWithText("Закрыть").performClick()
                 waitText("Открыть книгу")
                 unlock()
-                rule.onNodeWithText("Выключить напоминания").performScrollTo().performClick()
-                waitText("Включить напоминания")
-                assertFalse(PaymentAlerts(context).enabled(1))
+                toggleAlerts(false)
             }
         } finally {
             if (folder.exists()) {

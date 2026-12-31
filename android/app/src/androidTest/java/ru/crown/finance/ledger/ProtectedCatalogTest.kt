@@ -18,6 +18,49 @@ class ProtectedCatalogTest {
     private val day = LocalDate.of(2026, 11, 15)
     private val month = YearMonth.from(day)
 
+    @Test fun transferredAccountKindsAndBalancesSurviveReopenAndReplay() = runBlocking {
+        withBooks { first, second ->
+            val receiver = BookRepository(context, second)
+            val sender = BookRepository(context, first).create("Проверка обмена", "first-only".toCharArray()).first
+            sender.use { book ->
+                book.update(month) {
+                    book.addBank("Учебный банк")
+                    val bank = book.snapshot(month).banks.single()
+                    book.addAccount("Без банка", 23500, day)
+                    for (kind in AccountKind.entries) {
+                        val bankId = if (kind == AccountKind.Cash) null else bank.id
+                        book.addAccount(kind.title, 1000, day, bankId, kind)
+                    }
+                }
+                val original = book.snapshot(month)
+                val accounts = original.balances.map { it.account }.toSet()
+                assertEquals(8, accounts.size)
+                assertEquals(AccountKind.entries.toSet(), accounts.map { it.kind }.toSet())
+                val bytes = book.copyForWindows()
+                try {
+                    receiver.receiveCopy(BookCopy.read(bytes), "second-only".toCharArray()).first.use { copy ->
+                        assertEquals(accounts, copy.snapshot(month).balances.map { it.account }.toSet())
+                    }
+                } finally { bytes.fill(0) }
+
+                receiver.open("second-only".toCharArray(), CredentialKind.Password).use { copy ->
+                    val reopened = copy.snapshot(month)
+                    assertEquals(accounts, reopened.balances.map { it.account }.toSet())
+                    assertEquals(30500.toBigInteger(), reopened.totalMinor)
+                    copy.update(month) { copy.addAccount("Дополнительный вклад", 1200, day, kind = AccountKind.Deposit) }
+                    val changes = copy.syncSnapshot().payload
+                    try {
+                        assertEquals(SyncOutcome(1, 8, emptyMap()), book.receiveVersions(changes))
+                        assertEquals(SyncOutcome(0, 9, emptyMap()), book.receiveVersions(changes))
+                    } finally { changes.fill(0) }
+                    val merged = book.snapshot(month)
+                    assertEquals(31700.toBigInteger(), merged.totalMinor)
+                    assertEquals(copy.snapshot(month).balances.toSet(), merged.balances.toSet())
+                }
+            }
+        }
+    }
+
     @Test fun metadataChangesInClosedPeriodPreserveMoneyOriginalsAndProtectedRestore() = runBlocking {
         withBooks { first, second ->
             val (book, _) = BookRepository(context, first).create("Синтетика справочников", "test-only".toCharArray())
